@@ -91,6 +91,43 @@ typedef struct _PACKET_HOLDER {
 } PACKET_HOLDER, *PPACKET_HOLDER;
 
 static PLT_MUTEX batchedInputMutex;
+
+// Mouse uplink cadence, logged every 10 s while the mouse moves (host item 13:
+// the host saw movement arrive in bunches). Gaps over 100 ms are pauses, not cadence.
+static struct {
+    uint64_t lastSendUs, nextLogUs;
+    uint32_t rel, abs, gaps[6];
+} mouseCadence;
+
+static void noteMouseSend(uint64_t nowUs, bool absolute) {
+    static const uint32_t edgesUs[] = { 2000, 4000, 8000, 12000, 20000 };
+    if (mouseCadence.lastSendUs != 0 && nowUs - mouseCadence.lastSendUs < 100000) {
+        uint64_t gapUs = nowUs - mouseCadence.lastSendUs;
+        int bucket = 0;
+        while (bucket < 5 && gapUs >= edgesUs[bucket]) {
+            bucket++;
+        }
+        mouseCadence.gaps[bucket]++;
+    }
+    mouseCadence.lastSendUs = nowUs;
+    if (absolute) {
+        mouseCadence.abs++;
+    }
+    else {
+        mouseCadence.rel++;
+    }
+    if (mouseCadence.nextLogUs == 0) {
+        mouseCadence.nextLogUs = nowUs + 10000000;
+    }
+    else if (nowUs >= mouseCadence.nextLogUs) {
+        Limelog("Mouse uplink (10 s): rel=%u abs=%u gaps <2ms=%u 2-4ms=%u 4-8ms=%u 8-12ms=%u 12-20ms=%u 20-100ms=%u\n",
+                mouseCadence.rel, mouseCadence.abs, mouseCadence.gaps[0], mouseCadence.gaps[1], mouseCadence.gaps[2],
+                mouseCadence.gaps[3], mouseCadence.gaps[4], mouseCadence.gaps[5]);
+        memset(&mouseCadence, 0, sizeof(mouseCadence));
+        mouseCadence.lastSendUs = nowUs;
+        mouseCadence.nextLogUs = nowUs + 10000000;
+    }
+}
 static PPACKET_HOLDER currentQueuedControllerPacket[MAX_GAMEPADS];
 static struct {
     float x, y, z;
@@ -130,6 +167,7 @@ int initializeInputStream(void) {
     // Sunshine also uses SendInput() so it's not affected either.
     needsBatchedScroll = APP_VERSION_AT_LEAST(7, 1, 409) && !IS_SUNSHINE();
     batchedScrollDelta = 0;
+    memset(&mouseCadence, 0, sizeof(mouseCadence));
 
     currentPenButtonState = 0;
 
@@ -458,6 +496,7 @@ static void inputSendThreadProc(void* context) {
 
             lastMousePacketTime = now;
             LiMouseSendPacketCount++;
+            noteMouseSend(now, false);
 
             // We sent everything we needed in the loop above, so we can just free the
             // holder of the original packet and wait for another input event.
@@ -496,6 +535,7 @@ static void inputSendThreadProc(void* context) {
 
             lastMousePacketTime = now;
             LiMouseSendPacketCount++;
+            noteMouseSend(now, true);
         }
         // If it's a pen packet, we should only send the latest move or hover events
         else if (holder->packet.header.magic == LE32(SS_PEN_MAGIC) && TOUCH_EVENT_IS_BATCHABLE(holder->packet.pen.eventType)) {
