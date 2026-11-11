@@ -1067,6 +1067,12 @@ int LiGetPendingVideoFrames(void);
 // a new measurement. Long gaps are network outages, not recovery waits.
 uint64_t LiGetAndResetLongestVideoPacketGapUs(void);
 
+// Returns the number of video frames the network lost beyond repair (too few
+// packets, or none at all) since the last call, and starts a new count. Unlike
+// gaps in decoded frame numbers, this keeps counting while the decoder waits
+// for a recovery frame.
+uint32_t LiGetAndResetUnrecoverableVideoFrames(void);
+
 // Returns the number of queued audio frames ready for delivery. Only relevant
 // if CAPABILITY_DIRECT_SUBMIT is not set for the audio renderer. For most uses,
 // LiGetPendingAudioDuration() is probably a better option than this function.

@@ -675,6 +675,12 @@ static int sendEnableHaptics(void) {
         return 0;
     }
 
+    // GameStream-only packet: Sunshine-based hosts (Apollo/Vibepollo) don't
+    // implement it and log "Ignoring unknown input packet magic 0x0000000D".
+    if (IS_SUNSHINE()) {
+        return 0;
+    }
+
     holder = allocatePacketHolder(0);
     if (holder == NULL) {
         return -1;

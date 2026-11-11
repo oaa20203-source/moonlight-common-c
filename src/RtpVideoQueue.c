@@ -46,10 +46,12 @@ void LiSetVideoReassemblyDeadlineCallback(LiVideoReassemblyDeadlineCallback call
 // outage. A wait for a recovery frame still receives packets, so it doesn't count.
 static volatile uint64_t lastVideoPacketUs;
 static volatile uint64_t longestVideoPacketGapUs;
+static volatile uint32_t unrecoverableVideoFrames;
 
 void RtpvInitializeQueue(PRTP_VIDEO_QUEUE queue) {
     lastVideoPacketUs = 0;
     longestVideoPacketGapUs = 0;
+    unrecoverableVideoFrames = 0;
 
     reed_solomon_init();
     memset(queue, 0, sizeof(*queue));
@@ -787,6 +789,12 @@ uint32_t RtpvGetCurrentFrameNumber(PRTP_VIDEO_QUEUE queue) {
     return queue->currentFrameNumber;
 }
 
+uint32_t LiGetAndResetUnrecoverableVideoFrames(void) {
+    uint32_t frames = unrecoverableVideoFrames;
+    unrecoverableVideoFrames = 0;
+    return frames;
+}
+
 uint64_t LiGetAndResetLongestVideoPacketGapUs(void) {
     uint64_t nowUs = PltGetMicroseconds();
     uint64_t longestUs = longestVideoPacketGapUs;
@@ -887,6 +895,7 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
                 }
             }
             else if (queue->multiFecLastBlockNumber != 0) {
+                unrecoverableVideoFrames++;
                 Limelog("Unrecoverable frame %d (block %d of %d): %d+%d=%d received < %d needed\n",
                         queue->currentFrameNumber, queue->multiFecCurrentBlockNumber+1,
                         queue->multiFecLastBlockNumber+1,
@@ -915,6 +924,7 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
                 }
             }
             else {
+                unrecoverableVideoFrames++;
                 Limelog("Unrecoverable frame %d: %d+%d=%d received < %d needed\n",
                         queue->currentFrameNumber, queue->receivedDataPackets,
                         queue->receivedParityPackets,
@@ -930,6 +940,7 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
             // Report the final status of the FEC queue before dropping this frame
             reportFinalFrameFecStatus(queue);
 
+            unrecoverableVideoFrames++;
             Limelog("Unrecoverable frame %d: lost FEC blocks %d to %d\n",
                     nvPacket->frameIndex,
                     expectedFecBlockNumber + 1,
@@ -967,6 +978,8 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
 
             // If the frame immediately preceding this one was lost, we may have already
             // reported it using our speculative RFI logic. Don't report it again.
+            // Frames of which no packet arrived at all
+            unrecoverableVideoFrames += nvPacket->frameIndex - queue->currentFrameNumber - 1;
             if (queue->currentFrameNumber + 1 != nvPacket->frameIndex || !queue->reportedLostFrame) {
                 // NB: We only have to notify for the most recent lost frame, since
                 // the depacketizer will report the RFI range starting at the last
