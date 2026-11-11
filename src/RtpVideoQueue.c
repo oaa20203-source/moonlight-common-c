@@ -46,12 +46,16 @@ void LiSetVideoReassemblyDeadlineCallback(LiVideoReassemblyDeadlineCallback call
 // outage. A wait for a recovery frame still receives packets, so it doesn't count.
 static volatile uint64_t lastVideoPacketUs;
 static volatile uint64_t longestVideoPacketGapUs;
+// Written only by the receive thread and never reset by a reader, so a reader on
+// another thread cannot lose a count: it reports the difference since its last call.
 static volatile uint32_t unrecoverableVideoFrames;
+static uint32_t unrecoverableVideoFramesReported;
 
 void RtpvInitializeQueue(PRTP_VIDEO_QUEUE queue) {
     lastVideoPacketUs = 0;
     longestVideoPacketGapUs = 0;
     unrecoverableVideoFrames = 0;
+    unrecoverableVideoFramesReported = 0;
 
     reed_solomon_init();
     memset(queue, 0, sizeof(*queue));
@@ -790,8 +794,9 @@ uint32_t RtpvGetCurrentFrameNumber(PRTP_VIDEO_QUEUE queue) {
 }
 
 uint32_t LiGetAndResetUnrecoverableVideoFrames(void) {
-    uint32_t frames = unrecoverableVideoFrames;
-    unrecoverableVideoFrames = 0;
+    uint32_t total = unrecoverableVideoFrames;
+    uint32_t frames = total - unrecoverableVideoFramesReported;
+    unrecoverableVideoFramesReported = total;
     return frames;
 }
 
