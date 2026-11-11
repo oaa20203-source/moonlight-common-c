@@ -137,7 +137,7 @@ static PLT_EVENT idrFrameRequiredEvent;
 // request per IDR_REQUEST_MIN_INTERVAL_MS. A request made while one is in flight is
 // held, and dropped if a keyframe arrives after it was made: that keyframe already
 // recovers the decoder.
-#define IDR_REQUEST_MIN_INTERVAL_MS 500
+#define IDR_REQUEST_MIN_INTERVAL_MS 2000 // at most one IDR request per 2 s (host CR 1)
 static volatile uint64_t lastIdrRequestedUs;
 static volatile uint64_t lastKeyFrameReceivedUs;
 static unsigned int idrRequestsSent;
@@ -463,20 +463,27 @@ static void queueFrameInvalidationTuple(uint32_t startFrame, uint32_t endFrame) 
                 // Too many invalidation tuples, so we need an IDR frame now
                 Limelog("RFI range list reached maximum size limit\n");
                 free(qfit);
-                LiRequestIdrFrame();
+                LiRequestIdrFrameWithReason("RFI queue full");
             }
         }
         else {
-            LiRequestIdrFrame();
+            LiRequestIdrFrameWithReason("out of memory for RFI");
         }
     }
     else {
-        LiRequestIdrFrame();
+        LiRequestIdrFrameWithReason("loss without RFI support");
     }
 }
 
 // Request an IDR frame on demand by the decoder
 void LiRequestIdrFrame(void) {
+    LiRequestIdrFrameWithReason("client request");
+}
+
+void LiRequestIdrFrameWithReason(const char* reason) {
+    Limelog("IDR request: reason=%s last_good_frame=%u since_last_video_packet=%u ms\n",
+            reason, lastGoodFrame, (unsigned int)RtpvMsSinceLastVideoPacket());
+
     // Any reference frame invalidation requests should be dropped now.
     // We require a full IDR frame to recover.
     freeBasicLbqList(LbqFlushQueueItems(&referenceFrameControlQueue));
@@ -493,6 +500,8 @@ void connectionReceivedKeyFrame(void) {
 
 // Invalidate reference frames lost by the network
 void connectionDetectedFrameLoss(uint32_t startFrame, uint32_t endFrame) {
+    Limelog("RFI request: reason=packet loss frames=%u-%u (%u) since_last_video_packet=%u ms\n",
+            startFrame, endFrame, endFrame - startFrame + 1, (unsigned int)RtpvMsSinceLastVideoPacket());
     queueFrameInvalidationTuple(startFrame, endFrame);
 }
 
@@ -516,7 +525,7 @@ void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR) {
                 LC_ASSERT(false);
                 Limelog("Couldn't queue LTR ACK because the list has reached maximum size limit\n");
                 free(qfit);
-                LiRequestIdrFrame();
+                LiRequestIdrFrameWithReason("LTR ACK queue full");
             }
         }
     }
@@ -2088,6 +2097,10 @@ int startControlStream(void) {
                 return LastSocketFail();
             }
         }
+
+        // RFI, IDR and LTR ACK requests: retransmit fast instead of waiting
+        // out ENet's backoff, which delayed loss reports by 0.2 to 1.3 s
+        peer->fastRetransmitChannel = CTRL_CHANNEL_URGENT;
 
         // Ensure the connect verify ACK is sent immediately
         enet_host_flush(client);

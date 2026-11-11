@@ -1225,6 +1225,11 @@ const char* LiGetHostPyroWaveBitstreamId(void);
 // frame, just that an IDR frame will arrive soon.
 void LiRequestIdrFrame(void);
 
+// !ink: the same request, with a short reason that is logged with the frame
+// number and the time since the last video packet ("decode error", "loss
+// while waiting for IDR", ...). LiRequestIdrFrame() logs "client request".
+void LiRequestIdrFrameWithReason(const char* reason);
+
 // Runs the host's server command at index cmdId of the ServerCommand list from
 // /serverinfo (Apollo/Vibepollo extension; needs the server_cmd permission on the
 // host). Returns 0 when sent, -1 when unsupported or not streaming, -2 on send failure.

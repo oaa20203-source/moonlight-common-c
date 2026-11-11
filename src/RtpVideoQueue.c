@@ -800,6 +800,13 @@ uint32_t LiGetAndResetUnrecoverableVideoFrames(void) {
     return frames;
 }
 
+// Milliseconds since the last video packet arrived (0 before the first one)
+uint64_t RtpvMsSinceLastVideoPacket(void) {
+    uint64_t lastUs = lastVideoPacketUs;
+    uint64_t nowUs = PltGetMicroseconds();
+    return (lastUs != 0 && nowUs > lastUs) ? (nowUs - lastUs) / 1000 : 0;
+}
+
 uint64_t LiGetAndResetLongestVideoPacketGapUs(void) {
     uint64_t nowUs = PltGetMicroseconds();
     uint64_t longestUs = longestVideoPacketGapUs;
