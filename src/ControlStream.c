@@ -1912,8 +1912,14 @@ static void requestIdrFrameFunc(void* context) {
 
 // Stops the control stream
 int stopControlStream(void) {
-    Limelog("Recovery requests this stream: %u IDR sent (%u held back), %u RFI sent\n",
-            idrRequestsSent, idrRequestsHeld, rfiRequestsSent);
+    {
+        // Per minute too, so streams of different lengths compare (host CR 9)
+        uint64_t streamMs = firstFrameTimeMs != 0 ? PltGetMillis() - firstFrameTimeMs : 0;
+        double minutes = streamMs > 0 ? streamMs / 60000.0 : 0;
+        Limelog("Recovery requests this stream: %u IDR sent (%u held back), %u RFI sent over %.1f min (%.1f IDR/min, %.1f RFI/min)\n",
+                idrRequestsSent, idrRequestsHeld, rfiRequestsSent, minutes,
+                minutes > 0 ? idrRequestsSent / minutes : 0.0, minutes > 0 ? rfiRequestsSent / minutes : 0.0);
+    }
     stopping = true;
     LbqSignalQueueShutdown(&referenceFrameControlQueue);
     LbqSignalQueueShutdown(&frameFecStatusQueue);
