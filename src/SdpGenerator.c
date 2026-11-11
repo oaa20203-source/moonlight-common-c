@@ -496,7 +496,19 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
             // due to lack of host support, we can still allow the host to pick a number of reference
             // frames greater than 1 to improve encoding efficiency.
             if (isReferenceFrameInvalidationSupportedByDecoder()) {
-                err |= addAttributeString(&optionHead, "x-nv-video[0].maxNumReferenceFrames", "0");
+                // !ink, host item 3 (opt-in, to be tested): HEVC allows a 16-frame DPB,
+                // which lets the host answer an RFI covering 133 ms at 120 fps instead
+                // of 41 ms. Never for AV1 (8 reference slots, already the host default).
+                const char* hevcRefFrames = getenv("INK_HEVC_REF_FRAMES");
+                int refFrames = hevcRefFrames != NULL ? atoi(hevcRefFrames) : 0;
+                if ((NegotiatedVideoFormat & VIDEO_FORMAT_MASK_H265) && refFrames >= 1 && refFrames <= 16) {
+                    snprintf(payloadStr, sizeof(payloadStr), "%d", refFrames);
+                    Limelog("Requesting a %d-frame HEVC reference buffer (INK_HEVC_REF_FRAMES)\n", refFrames);
+                    err |= addAttributeString(&optionHead, "x-nv-video[0].maxNumReferenceFrames", payloadStr);
+                }
+                else {
+                    err |= addAttributeString(&optionHead, "x-nv-video[0].maxNumReferenceFrames", "0");
+                }
             }
             else {
                 // Restrict the video stream to 1 reference frame if we're not using
