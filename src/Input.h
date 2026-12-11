@@ -237,4 +237,42 @@ typedef struct _INK_MOUSE_TOTALS_PACKET {
     INK_MOUSE_EVENT events[INK_MOUSE_TOTALS_MAX_EVENTS];
 } INK_MOUSE_TOTALS_PACKET;
 
+// !ink DRAFT (not agreed yet): gamepad state as latest-wins. Full state in
+// every packet plus a 16-bit sequence, sent ENET_PACKET_FLAG_UNSEQUENCED on
+// the controller's own channel (CTRL_CHANNEL_GAMEPAD_BASE + number), so a
+// lost packet never holds a later one. Sticks and triggers: the host applies
+// only packets newer than the last ((int16_t)(seq - lastSeq) > 0). Buttons:
+// changes[] carries the newest 4 button-state changes, oldest first, each
+// with its own sequence; the host applies those newer than the last applied,
+// in order, before the packet's state, so a quick tap (press then release)
+// still reaches the game when the press packet is lost. Client re-sends the
+// latest packet at +4, +16 and +50 ms after a button change. Feature string:
+// "input_gamepad_latest". Arrival, motion, touch, battery stay on old packets.
+#define INK_GAMEPAD_STATE_MAGIC 0x494E0002
+#define INK_GAMEPAD_STATE_VERSION 1
+#define INK_GAMEPAD_MAX_CHANGES 4
+typedef struct _INK_GAMEPAD_CHANGE {
+    uint16_t seq;          // change sequence, wraps
+    uint16_t reserved;     // 0
+    uint32_t buttonFlags;  // full button state after this change
+} INK_GAMEPAD_CHANGE;      // 8 bytes
+typedef struct _INK_GAMEPAD_STATE_PACKET {
+    NV_INPUT_HEADER header;    // size BE = sizeof - 4, magic LE
+    uint8_t version;           // INK_GAMEPAD_STATE_VERSION
+    uint8_t controllerNumber;
+    uint16_t activeGamepadMask;
+    uint16_t seq;              // packet sequence, wraps (per controller)
+    uint8_t changeCount;       // 0..4 valid entries in changes
+    uint8_t reserved;          // 0
+    uint32_t buttonFlags;      // current buttons (low 16 = buttonFlags, high 16 = buttonFlags2)
+    uint8_t leftTrigger;
+    uint8_t rightTrigger;
+    int16_t leftStickX;
+    int16_t leftStickY;
+    int16_t rightStickX;
+    int16_t rightStickY;
+    uint16_t reserved2;        // 0
+    INK_GAMEPAD_CHANGE changes[INK_GAMEPAD_MAX_CHANGES];
+} INK_GAMEPAD_STATE_PACKET;
+
 #pragma pack(pop)
