@@ -2496,11 +2496,11 @@ int startControlStream(void) {
         // Unmarked, it left the Mac in Wi-Fi's best-effort class (audio and
         // video sockets are marked); the host saw mouse moves sent 8 ms apart
         // arrive as pairs with 16-32 ms holes. The voice class (WMM AC_VO) has
-        // the shortest contention wait for small packets. INK_CONTROL_QOS=0
-        // leaves it best effort for A/B tests.
+        // the shortest contention wait for small packets. Off by default since
+        // 2026-12-11 (the mouse as it was with stock Vibepollo); INK_CONTROL_QOS=1.
         if (client != NULL) {
             const char* qosEnv = getenv("INK_CONTROL_QOS");
-            if (qosEnv == NULL || strcmp(qosEnv, "0") != 0) {
+            if (qosEnv != NULL && strcmp(qosEnv, "1") == 0) {
                 setSocketQosType(client->socket, SOCK_QOS_TYPE_AUDIO);
                 Limelog("Control socket QoS: voice\n");
             }
@@ -2567,10 +2567,11 @@ int startControlStream(void) {
         peer->fastRetransmitChannel = CTRL_CHANNEL_URGENT;
         // Player input (keyboard, mouse, gamepads) retransmits after about one
         // RTT instead of RTT + 4 x variance: a lost input holds every later one
-        // on its channel. INK_INPUT_FAST_RETRANSMIT=0 turns it off for A/B tests.
+        // on its channel. Off by default since 2026-12-11 (the mouse as it was with
+        // stock Vibepollo); INK_INPUT_FAST_RETRANSMIT=1 turns it on.
         {
             const char* env = getenv("INK_INPUT_FAST_RETRANSMIT");
-            if (env == NULL || strcmp(env, "0") != 0) {
+            if (env != NULL && strcmp(env, "1") == 0) {
                 peer->inputRetransmitChannels = (1ULL << CTRL_CHANNEL_KEYBOARD) | (1ULL << CTRL_CHANNEL_MOUSE);
                 for (int i = 0; i < 16; i++) {
                     peer->inputRetransmitChannels |= 1ULL << (CTRL_CHANNEL_GAMEPAD_BASE + i);
