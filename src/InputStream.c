@@ -50,8 +50,8 @@ volatile int LiMouseSendPacketCount = 0;
 
 // !ink: button and key events are sent twice (an exact ENet re-send of the
 // same command, ~3 ms apart); the host acks and discards the copy.
-// Off by default since 2026-12-11 (Omar wants the mouse as it was with stock
-// Vibepollo); INK_INPUT_DUPLICATE=1 turns it on.
+// Off by default since 2026-12-11 (Omar: "just remove the button presses
+// twice"); INK_INPUT_DUPLICATE=1 turns it on.
 static int inputDuplicateEnabled = 1;
 static uint32_t lastDuplicatedButtons[16];
 static uint8_t lastDuplicatedTriggerEdges[16];
