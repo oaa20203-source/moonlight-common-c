@@ -1065,6 +1065,7 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
                         frameIndex - 1);
             }
 
+            LiLogEvent(nextFrameNumber, "frames-missing last=%u", frameIndex - 1);
             nextFrameNumber = frameIndex;
 
             // Wait until next complete frame
@@ -1132,6 +1133,9 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
                     waitingForNextSuccessfulFrame = false;
                 }
                 rfiRecoveryFrameArrived(frameIndex);
+                LiLogEvent(frameIndex, "%s", currentPos.data[currentPos.offset + 3] == 2 ? "idr-frame" :
+                           currentPos.data[currentPos.offset + 3] == 4 ? "recovery-frame intra-refresh" :
+                                                                         "recovery-frame references-invalidated");
                 break;
             case 104: // Sunshine hardcoded header
                 break;

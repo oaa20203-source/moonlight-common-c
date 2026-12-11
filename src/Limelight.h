@@ -1262,6 +1262,15 @@ void LiRequestIdrFrame(void);
 // while waiting for IDR", ...). LiRequestIdrFrame() logs "client request".
 void LiRequestIdrFrameWithReason(const char* reason);
 
+// !ink, host item 10: one log line per stream event, keyed by frame number so
+// it lines up with the host's log without synced clocks:
+//   EVT frame=<n> t=<ms on the LiGetMicroseconds() clock> <kind> [details]
+// Kinds: frames-missing, frame-lost, rfi-request, idr-request, recovery-frame,
+// idr-frame, decode-error, decoder-reset, black-picture, picture-back,
+// bitrate-request. LI_EVENT_CURRENT_FRAME uses the last complete frame.
+#define LI_EVENT_CURRENT_FRAME 0xFFFFFFFFU
+void LiLogEvent(uint32_t frameNumber, const char* format, ...);
+
 // Runs the host's server command at index cmdId of the ServerCommand list from
 // /serverinfo (Apollo/Vibepollo extension; needs the server_cmd permission on the
 // host). Returns 0 when sent, -1 when unsupported or not streaming, -2 on send failure.

@@ -831,6 +831,7 @@ bool RtpvExpirePendingFrame(PRTP_VIDEO_QUEUE queue, uint64_t nowUs) {
                 (unsigned int)((nowUs - lastVideoPacketUs) / 1000),
                 queue->multiFecCurrentBlockNumber + 1, queue->multiFecLastBlockNumber + 1,
                 queue->receivedDataPackets, queue->bufferDataPackets);
+        LiLogEvent(queue->currentFrameNumber, "frame-lost cause=silence");
         purgeListEntries(&queue->pendingFecBlockList);
         purgeListEntries(&queue->completedFecBlockList);
         if (!queue->reportedLostFrame) {
@@ -980,6 +981,7 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
             }
             else if (queue->multiFecLastBlockNumber != 0) {
                 unrecoverableVideoFrames++;
+                LiLogEvent(queue->currentFrameNumber, "frame-lost cause=unrecoverable");
                 Limelog("Unrecoverable frame %d (block %d of %d): %d+%d=%d received < %d needed\n",
                         queue->currentFrameNumber, queue->multiFecCurrentBlockNumber+1,
                         queue->multiFecLastBlockNumber+1,
@@ -1011,6 +1013,7 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
             }
             else {
                 unrecoverableVideoFrames++;
+                LiLogEvent(queue->currentFrameNumber, "frame-lost cause=unrecoverable");
                 Limelog("Unrecoverable frame %d: %d+%d=%d received < %d needed\n",
                         queue->currentFrameNumber, queue->receivedDataPackets,
                         queue->receivedParityPackets,
@@ -1027,6 +1030,7 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
             reportFinalFrameFecStatus(queue);
 
             unrecoverableVideoFrames++;
+            LiLogEvent(nvPacket->frameIndex, "frame-lost cause=fec-blocks");
             Limelog("Unrecoverable frame %d: lost FEC blocks %d to %d\n",
                     nvPacket->frameIndex,
                     expectedFecBlockNumber + 1,

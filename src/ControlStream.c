@@ -1,4 +1,5 @@
 #include "Limelight-internal.h"
+#include <stdarg.h>
 #include "CaptureClock.h"
 #include "ControllerHaptics.h"
 #include "ControllerSpeakerPcm.h"
@@ -562,9 +563,21 @@ void LiRequestIdrFrame(void) {
     LiRequestIdrFrameWithReason("client request");
 }
 
+void LiLogEvent(uint32_t frameNumber, const char* format, ...) {
+    char text[200];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    uint64_t us = PltGetMicroseconds();
+    Limelog("EVT frame=%u t=%u.%u %s\n", frameNumber == LI_EVENT_CURRENT_FRAME ? lastGoodFrame : frameNumber,
+            (unsigned int)(us / 1000), (unsigned int)(us % 1000 / 100), text);
+}
+
 void LiRequestIdrFrameWithReason(const char* reason) {
     Limelog("IDR request: reason=%s last_good_frame=%u since_last_video_packet=%u ms\n",
             reason, lastGoodFrame, (unsigned int)RtpvMsSinceLastVideoPacket());
+    LiLogEvent(lastGoodFrame, "idr-request reason=\"%s\"", reason);
 
     // Any reference frame invalidation requests should be dropped now.
     // We require a full IDR frame to recover.
@@ -584,6 +597,7 @@ void connectionReceivedKeyFrame(void) {
 void connectionDetectedFrameLoss(uint32_t startFrame, uint32_t endFrame) {
     Limelog("RFI request: reason=packet loss frames=%u-%u (%u) since_last_video_packet=%u ms\n",
             startFrame, endFrame, endFrame - startFrame + 1, (unsigned int)RtpvMsSinceLastVideoPacket());
+    LiLogEvent(startFrame, "rfi-request last=%u", endFrame);
     queueFrameInvalidationTuple(startFrame, endFrame);
 }
 
