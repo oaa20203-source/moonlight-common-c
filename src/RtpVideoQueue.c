@@ -37,6 +37,53 @@
 #define PYROWAVE_LATE_TAIL_SILENCE_US 1200
 
 static LiVideoReassemblyDeadlineCallback reassemblyDeadlineCallback;
+
+// !ink, host items 1/12 (R1 cause 1): without this, a frame cut off by a Wi-Fi
+// stall is only known lost when the next frame's first packet arrives, so the
+// loss report waits out the whole stall (80 to 270 ms measured on the host).
+// A frame that has started but has had no packet for one frame interval plus
+// 4 ms is declared lost and reported at once. Silence with no frame in
+// progress is not loss: a VRR or desktop host sends only changed frames.
+// INK_SILENCE_LOSS=0 turns it off.
+#define SILENCE_LOSS_MARGIN_US 4000
+
+static bool silenceLossEnabled(void) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char* value = getenv("INK_SILENCE_LOSS");
+        enabled = (value == NULL || atoi(value) != 0) ? 1 : 0;
+    }
+    return enabled != 0;
+}
+
+bool RtpvUsesSilenceDeadline(void) {
+    return (NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE) != 0 || silenceLossEnabled();
+}
+
+static uint64_t silenceLossUs(void) {
+    int fps = StreamConfig.fps > 0 ? StreamConfig.fps : 60;
+    return 1000000 / fps + SILENCE_LOSS_MARGIN_US;
+}
+
+// !ink, host item 19: the first packet of a frame that is itself a recovery
+// (IDR, intra-refresh, or a P-frame with references invalidated). The host
+// repairs its own send stalls this way, so frames missing before it need no
+// report: the depacketizer still reports the gap if this frame is not one.
+static bool isRecoveryFrameStart(PNV_VIDEO_PACKET nvPacket, int payloadLength) {
+    if (!(nvPacket->flags & FLAG_SOF) || !APP_VERSION_AT_LEAST(7, 1, 350) ||
+            payloadLength < (int)sizeof(NV_VIDEO_PACKET) + 4) {
+        return false;
+    }
+    uint8_t type = ((uint8_t*)(nvPacket + 1))[3];
+    return type == 2 || type == 4 || type == 5;
+}
+
+static void armSilenceLossDeadline(PRTP_VIDEO_QUEUE queue) {
+    if (!(NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE) && silenceLossEnabled()) {
+        queue->pendingFrameDeadlineUs = PltGetMicroseconds() + silenceLossUs();
+        queue->pendingFrameDeadlinePrecise = false;
+    }
+}
 static LiVideoFrameStartCallback frameStartCallback;
 
 void LiSetVideoFrameStartCallback(LiVideoFrameStartCallback callback) {
@@ -774,8 +821,28 @@ bool RtpvExpirePendingFrame(PRTP_VIDEO_QUEUE queue, uint64_t nowUs) {
     // An unsafe/unknown critical prefix falls back to boundary-based delivery.
     // A subsequently received unique packet will arm another silence interval.
     queue->pendingFrameDeadlineUs = 0;
-    if (!(NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE) ||
-            queue->pendingFecBlockList.count == 0 || queue->bufferParityPackets != 0 ||
+    if (!(NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE)) {
+        if (queue->pendingFecBlockList.count == 0 && queue->completedFecBlockList.count == 0) {
+            return false;
+        }
+        unrecoverableVideoFrames++;
+        Limelog("Frame %u incomplete after %u ms without video packets (block %d of %d, %d of %d data packets): reporting it lost\n",
+                queue->currentFrameNumber,
+                (unsigned int)((nowUs - lastVideoPacketUs) / 1000),
+                queue->multiFecCurrentBlockNumber + 1, queue->multiFecLastBlockNumber + 1,
+                queue->receivedDataPackets, queue->bufferDataPackets);
+        purgeListEntries(&queue->pendingFecBlockList);
+        purgeListEntries(&queue->completedFecBlockList);
+        if (!queue->reportedLostFrame) {
+            notifyFrameLost(queue->currentFrameNumber, false);
+        }
+        // Late packets of this frame are now behind the queue and rejected
+        queue->currentFrameNumber++;
+        queue->multiFecCurrentBlockNumber = 0;
+        queue->reportedLostFrame = false;
+        return true;
+    }
+    if (queue->pendingFecBlockList.count == 0 || queue->bufferParityPackets != 0 ||
             queue->multiFecCurrentBlockNumber != queue->multiFecLastBlockNumber ||
             !hasCompletePyroWaveCriticalData(queue)) {
         return false;
@@ -1002,7 +1069,11 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
             // reported it using our speculative RFI logic. Don't report it again.
             // Frames of which no packet arrived at all
             unrecoverableVideoFrames += nvPacket->frameIndex - queue->currentFrameNumber - 1;
-            if (queue->currentFrameNumber + 1 != nvPacket->frameIndex || !queue->reportedLostFrame) {
+            if (isRecoveryFrameStart(nvPacket, length - dataOffset)) {
+                Limelog("Frames %u to %u missing before recovery frame %u: no report needed\n",
+                        queue->currentFrameNumber, nvPacket->frameIndex - 1, nvPacket->frameIndex);
+            }
+            else if (queue->currentFrameNumber + 1 != nvPacket->frameIndex || !queue->reportedLostFrame) {
                 // NB: We only have to notify for the most recent lost frame, since
                 // the depacketizer will report the RFI range starting at the last
                 // frame it saw.
@@ -1128,6 +1199,8 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
             }
         }
 
+        armSilenceLossDeadline(queue);
+
         // Try to submit this frame. If we haven't received enough packets,
         // this will fail and we'll keep waiting.
         if (reconstructFrame(queue) == 0) {
@@ -1145,6 +1218,8 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
             if (queue->multiFecCurrentBlockNumber < queue->multiFecLastBlockNumber) {
                 // Move on to the next FEC block for this frame
                 queue->multiFecCurrentBlockNumber++;
+                // The frame is still in progress until its last block arrives
+                armSilenceLossDeadline(queue);
             }
             else {
                 // Submit all FEC blocks to the depacketizer

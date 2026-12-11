@@ -84,6 +84,8 @@ uint64_t RtpvGetPendingFrameDeadlineUs(PRTP_VIDEO_QUEUE queue);
 // needs sub-millisecond wake-up accuracy.
 bool RtpvPendingFrameDeadlineIsPrecise(PRTP_VIDEO_QUEUE queue);
 // Call only after draining the receive socket, on the receive thread.
+// True when the receive loop must wake for RtpvGetPendingFrameDeadlineUs()
+bool RtpvUsesSilenceDeadline(void);
 bool RtpvExpirePendingFrame(PRTP_VIDEO_QUEUE queue, uint64_t nowUs);
 void RtpvSubmitQueuedPackets(PRTP_VIDEO_QUEUE queue);
 void RtpvGetStats(PRTP_VIDEO_QUEUE queue, PRTP_VIDEO_STATS stats);

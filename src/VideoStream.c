@@ -108,7 +108,9 @@ static void VideoReceiveThreadProc(void* context) {
     bufferSize = decryptedSize + sizeof(RTPV_QUEUE_ENTRY);
     buffer = NULL;
 
-    usePartialFrameTimeout = (NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE) != 0 &&
+    // PyroWave releases partial frames on time; every other codec reports a
+    // frame cut off by silence as lost (RtpVideoQueue.c, silence loss)
+    usePartialFrameTimeout = RtpvUsesSilenceDeadline() &&
                             setSocketNonBlocking(rtpSocket, true) == 0;
     if (usePartialFrameTimeout) {
         useSelect = false; // The nonblocking helper polls only after draining a burst.
