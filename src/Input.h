@@ -194,4 +194,46 @@ typedef struct _SS_STEAM_CONTROLLER_ATTRIBUTES_PACKET {
     char boardSerial[16];
 } SS_STEAM_CONTROLLER_ATTRIBUTES_PACKET, *PSS_STEAM_CONTROLLER_ATTRIBUTES_PACKET;
 
+// !ink: relative mouse as running totals (agreed with the host, "input
+// running totals", step 3 of the faster input path). Only sent when the host
+// lists "input_running_totals" in the features of /api/abr/capabilities;
+// absolute (desktop) mouse stays on MOUSE_MOVE_ABS. Sent ENET_PACKET_FLAG_UNSEQUENCED
+// on CTRL_CHANNEL_MOUSE (no new ENet channel), so a lost packet never holds
+// a later one: the next packet carries the newer totals and heals it.
+// All fields little-endian except header.size (big-endian, as every packet).
+// Host rules:
+//  - seq: newer if (int16_t)(seq - lastSeq) > 0; older or equal is ignored.
+//  - totalX/totalY wrap; the host moves by (int32_t)(total - lastTotal).
+//  - The first packet after connect, or after more than 2 s without one,
+//    only sets the baseline and moves nothing.
+//  - events[0..eventCount-1] are the newest button/wheel events, oldest
+//    first, each with its own sequence; the host applies those newer than
+//    the last it applied (same wrap rule), in order.
+// Client rules: after any button/wheel event the latest packet is re-sent
+// at about +4, +16 and +50 ms, so a release is not lost when the mouse then
+// stops moving.
+#define INK_MOUSE_TOTALS_MAGIC 0x494E0001
+#define INK_MOUSE_TOTALS_VERSION 1
+#define INK_MOUSE_TOTALS_MAX_EVENTS 8
+#define INK_MOUSE_EVENT_BUTTON_DOWN 1
+#define INK_MOUSE_EVENT_BUTTON_UP   2
+#define INK_MOUSE_EVENT_VSCROLL     3
+#define INK_MOUSE_EVENT_HSCROLL     4
+typedef struct _INK_MOUSE_EVENT {
+    uint16_t seq;       // event sequence, wraps
+    uint8_t type;       // INK_MOUSE_EVENT_*
+    uint8_t button;     // BUTTON_* for button events, else 0
+    int16_t amount;     // scroll amount in WHEEL_DELTA units, else 0
+    uint16_t reserved;  // 0
+} INK_MOUSE_EVENT;      // 8 bytes
+typedef struct _INK_MOUSE_TOTALS_PACKET {
+    NV_INPUT_HEADER header;   // size = sizeof(packet) - 4 (fixed, 84 bytes total)
+    uint8_t version;          // INK_MOUSE_TOTALS_VERSION
+    uint8_t eventCount;       // 0..8 valid entries in events
+    uint16_t seq;             // packet sequence, wraps
+    uint32_t totalX;          // running sum of relative X, wraps
+    uint32_t totalY;          // running sum of relative Y (+Y down), wraps
+    INK_MOUSE_EVENT events[INK_MOUSE_TOTALS_MAX_EVENTS];
+} INK_MOUSE_TOTALS_PACKET;
+
 #pragma pack(pop)
