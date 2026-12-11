@@ -292,6 +292,14 @@ int recvUdpSocketWithTimeout(SOCKET s, char* buffer, int size, int timeoutMs) {
     }
 }
 
+// !ink keeps the GameStream TCP control path, which official removed with
+// support for hosts older than 7.1.431
+void shutdownTcpSocket(SOCKET s) {
+    // Calling shutdown() prior to close wakes up callers
+    // blocked in connect(), recv(), and friends.
+    shutdown(s, SHUT_RDWR);
+}
+
 void closeSocket(SOCKET s) {
 #if defined(LC_WINDOWS) && !defined(NXDK)
     closesocket(s);
