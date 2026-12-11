@@ -2012,10 +2012,11 @@ static void lossStatsThreadFunc(void* context) {
                 uint64_t now = PltGetMillis();
                 int elapsedMs = lastUplinkLogMs ? (int)(now - lastUplinkLogMs) : 5000;
                 PltLockMutex(&enetMutex);
-                Limelog("Uplink: control RTT %u ms (var %u ms, lowest %u ms), ENet sent %u lost %u, input retransmits %u (+%u), mouse packets %d in %d ms (%d/s)\n",
+                Limelog("Uplink: control RTT %u ms (var %u ms, lowest %u ms), ENet sent %u lost %u, input retransmits %u (+%u), button/key copies %u, mouse packets %d in %d ms (%d/s)\n",
                         peer->roundTripTime, peer->roundTripTimeVariance, peer->lowestRoundTripTime,
                         peer->packetsSent, peer->packetsLost,
                         peer->inputRetransmits, peer->inputRetransmits - lastInputRetransmits,
+                        peer->inputDuplicates,
                         mousePackets - lastMousePackets, elapsedMs,
                         elapsedMs > 0 ? (int)((mousePackets - lastMousePackets) * 1000LL / elapsedMs) : 0);
                 PltUnlockMutex(&enetMutex);

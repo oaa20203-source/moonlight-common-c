@@ -108,7 +108,12 @@ typedef enum _ENetPacketFlag
    ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT = (1 << 3),
 
    /** whether the packet has been sent from all queues it has been entered into */
-   ENET_PACKET_FLAG_SENT = (1<<8)
+   ENET_PACKET_FLAG_SENT = (1<<8),
+   /** !ink: reliable packet whose command is re-sent once, unchanged (same
+       reliable sequence number), about 3 ms after its first send, so a single
+       Wi-Fi drop does not wait for a retransmit. The receiver acks and
+       discards the copy. For button and key events only. */
+   ENET_PACKET_FLAG_INK_DUPLICATE = (1<<9)
 } ENetPacketFlag;
 
 typedef void (ENET_CALLBACK * ENetPacketFreeCallback) (struct _ENetPacket *);
@@ -327,6 +332,7 @@ typedef struct _ENetPeer
    enet_uint8    fastRetransmitChannel; /**< channel whose reliable commands retransmit after ~1.5 x the lowest RTT (0xFF = none) */
    unsigned long long inputRetransmitChannels; /**< !ink: bit per channel (< 64) whose reliable commands (player input) retransmit after about RTT + variance */
    enet_uint32   inputRetransmits;        /**< !ink: retransmits on those channels since connect */
+   enet_uint32   inputDuplicates;         /**< !ink: planned copies of ENET_PACKET_FLAG_INK_DUPLICATE commands sent */
 } ENetPeer;
 
 /* !ink: any channel with a shortened retransmit timer */

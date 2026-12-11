@@ -1435,11 +1435,18 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
           return 1;
        }
 
-       ++ peer -> packetsLost;
+       /* !ink: the planned copy of a button or key event is not a loss */
+       const int plannedCopy = outgoingCommand -> packet != NULL &&
+           (outgoingCommand -> packet -> flags & ENET_PACKET_FLAG_INK_DUPLICATE) &&
+           outgoingCommand -> sendAttempts == 1;
+       if (plannedCopy)
+         ++ peer -> inputDuplicates;
+       else
+         ++ peer -> packetsLost;
 
        roundTripTimeout = peer -> roundTripTime + ENET_MIN (peer -> roundTripTime, 4 * ENET_MAX (1, peer -> roundTripTimeVariance));
        roundTripTimeout = ENET_MIN (roundTripTimeout, peer->timeoutMaximum / 5);
-       if (ENET_PEER_IS_INPUT_CHANNEL (peer, outgoingCommand -> command.header.channelID))
+       if (! plannedCopy && ENET_PEER_IS_INPUT_CHANNEL (peer, outgoingCommand -> command.header.channelID))
          ++ peer -> inputRetransmits;
 
        if (ENET_PEER_IS_FAST_CHANNEL (peer, outgoingCommand -> command.header.channelID))
@@ -1578,6 +1585,12 @@ enet_protocol_check_outgoing_commands (ENetHost * host, ENetPeer * peer, ENetLis
              outgoingCommand -> roundTripTimeout = peer -> roundTripTime + ENET_MIN (peer -> roundTripTime, 4 * ENET_MAX (1, peer -> roundTripTimeVariance));
              outgoingCommand -> roundTripTimeout = ENET_MIN (outgoingCommand -> roundTripTimeout, peer->timeoutMaximum / 5);
              outgoingCommand -> roundTripTimeout = enet_protocol_fast_retransmit_timeout (peer, outgoingCommand, outgoingCommand -> roundTripTimeout);
+             /* !ink: re-send button and key events once, unchanged, ~3 ms later
+                (the control thread wakes within ~10 ms, which also spaces the
+                copy away from the first one's Wi-Fi burst) */
+             if (outgoingCommand -> packet != NULL &&
+                 (outgoingCommand -> packet -> flags & ENET_PACKET_FLAG_INK_DUPLICATE))
+               outgoingCommand -> roundTripTimeout = 3;
           }
 
           if (enet_list_empty (& peer -> sentReliableCommands))

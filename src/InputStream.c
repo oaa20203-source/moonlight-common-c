@@ -50,6 +50,16 @@ static int mouseBatchingIntervalUs = MOUSE_BATCHING_INTERVAL_US;
 volatile int LiMouseSendPacketCount = 0;
 #define PEN_BATCHING_INTERVAL_MS 1
 
+// !ink: button and key events are sent twice (an exact ENet re-send of the
+// same command, ~3 ms apart); the host acks and discards the copy.
+// INK_INPUT_DUPLICATE=0 turns it off for A/B tests.
+static int inputDuplicateEnabled = 1;
+static uint32_t lastDuplicatedButtons[16];
+static uint8_t lastDuplicatedTriggerEdges[16];
+static uint32_t inputDuplicateFlag(void) {
+    return inputDuplicateEnabled ? ENET_PACKET_FLAG_INK_DUPLICATE : 0;
+}
+
 // Don't batch up/down/cancel events
 #define TOUCH_EVENT_IS_BATCHABLE(x) ((x) == LI_TOUCH_EVENT_HOVER || (x) == LI_TOUCH_EVENT_MOVE)
 
@@ -147,6 +157,14 @@ int initializeInputStream(void) {
     // Sunshine uses SendInput() so it's not affected.
     needsBatchedScroll = !IS_SUNSHINE();
     batchedScrollDelta = 0;
+    {
+        const char* env = getenv("INK_INPUT_DUPLICATE");
+        inputDuplicateEnabled = env == NULL || strcmp(env, "0") != 0;
+        memset(lastDuplicatedButtons, 0, sizeof(lastDuplicatedButtons));
+        // Two triggers at rest: both "== 0" edge bits set
+        memset(lastDuplicatedTriggerEdges, 0x3, sizeof(lastDuplicatedTriggerEdges));
+        Limelog("Input duplicates for buttons and keys: %s\n", inputDuplicateEnabled ? "on" : "off");
+    }
     memset(&mouseCadence, 0, sizeof(mouseCadence));
 
     currentPenButtonState = 0;
@@ -888,7 +906,7 @@ int LiSendMouseButtonEvent(char action, int button) {
     }
 
     holder->channelId = CTRL_CHANNEL_MOUSE;
-    holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
+    holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE | inputDuplicateFlag();
     holder->packet.mouseButton.header.size = BE32(sizeof(NV_MOUSE_BUTTON_PACKET) - sizeof(uint32_t));
     holder->packet.mouseButton.header.magic = LE32(magic);
     holder->packet.mouseButton.button = (uint8_t)button;
@@ -938,7 +956,7 @@ int LiSendKeyboardEvent2(short keyCode, char keyAction, char modifiers, char fla
     }
 
     holder->channelId = CTRL_CHANNEL_KEYBOARD;
-    holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
+    holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE | inputDuplicateFlag();
 
     // For proper behavior, the MODIFIER flag must not be set on the modifier key down event itself
     // for the extended modifiers on the right side of the keyboard. If the MODIFIER flag is set,
@@ -1035,7 +1053,7 @@ int LiSendUtf8TextEvent(const char *text, unsigned int length) {
     }
 
     holder->channelId = CTRL_CHANNEL_KEYBOARD;
-    holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
+    holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE | inputDuplicateFlag();
 
     // Magic + string length
     holder->packet.unicode.header.size = BE32((uint32_t)(sizeof(uint32_t) + length));
@@ -1134,6 +1152,19 @@ static int sendControllerEventInternal(uint8_t controllerNumber, uint16_t active
 
         // TODO: Send this as unreliable sequenced when we have a delayed reliable retransmission thread
         holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
+
+        // A button or trigger edge (press, release, full pull) is sent twice;
+        // stick and trigger travel is not (frequent, and the next packet heals it)
+        if (controllerNumber >= 0 && controllerNumber < 16) {
+            const uint8_t edges = (leftTrigger == 0) | ((rightTrigger == 0) << 1) |
+                                  ((leftTrigger >= 0xF0) << 2) | ((rightTrigger >= 0xF0) << 3);
+            if ((uint32_t)buttonFlags != lastDuplicatedButtons[controllerNumber] ||
+                    edges != lastDuplicatedTriggerEdges[controllerNumber]) {
+                holder->enetPacketFlags |= inputDuplicateFlag();
+                lastDuplicatedButtons[controllerNumber] = (uint32_t)buttonFlags;
+                lastDuplicatedTriggerEdges[controllerNumber] = edges;
+            }
+        }
 
         // Populate the constant fields before enqueuing to avoid a data race with
         // the input stream thread which reads the magic and controller number
