@@ -60,6 +60,114 @@ static uint32_t inputDuplicateFlag(void) {
     return inputDuplicateEnabled ? ENET_PACKET_FLAG_INK_DUPLICATE : 0;
 }
 
+// !ink: relative mouse as running totals (INK_MOUSE_TOTALS_PACKET in Input.h),
+// enabled by LiSetInputRunningTotals() when the host lists
+// "input_running_totals". Each packet carries the running motion totals and
+// the newest 8 button/wheel events, sent unsequenced, so a lost packet never
+// holds a later one and the next packet heals it.
+static atomic_bool runningTotalsEnabled;
+static PLT_MUTEX totalsMutex;
+static uint32_t totalsX, totalsY;
+static uint16_t totalsPacketSeq, totalsEventSeq;
+static INK_MOUSE_EVENT totalsEvents[INK_MOUSE_TOTALS_MAX_EVENTS];
+static uint8_t totalsEventCount;
+static uint32_t totalsEventGeneration;
+static PLT_THREAD totalsResendThread;
+static PLT_EVENT totalsResendEvent;
+static bool totalsResendThreadStarted;
+
+// Builds the current packet; caller holds totalsMutex
+static void buildTotalsPacket(INK_MOUSE_TOTALS_PACKET* packet) {
+    memset(packet, 0, sizeof(*packet));
+    packet->header.size = BE32(sizeof(*packet) - sizeof(uint32_t));
+    packet->header.magic = LE32(INK_MOUSE_TOTALS_MAGIC);
+    packet->version = INK_MOUSE_TOTALS_VERSION;
+    packet->eventCount = totalsEventCount;
+    packet->seq = LE16(totalsPacketSeq);
+    totalsPacketSeq++;
+    packet->totalX = LE32(totalsX);
+    packet->totalY = LE32(totalsY);
+    for (int i = 0; i < totalsEventCount; i++) {
+        packet->events[i].seq = LE16(totalsEvents[i].seq);
+        packet->events[i].type = totalsEvents[i].type;
+        packet->events[i].button = totalsEvents[i].button;
+        packet->events[i].amount = LE16(totalsEvents[i].amount);
+    }
+}
+
+static bool sendTotalsPacket(bool moreData) {
+    INK_MOUSE_TOTALS_PACKET packet;
+    PltLockMutex(&totalsMutex);
+    buildTotalsPacket(&packet);
+    PltUnlockMutex(&totalsMutex);
+    if (sendInputPacketOnControlStream((unsigned char*)&packet, sizeof(packet), CTRL_CHANNEL_MOUSE,
+                                       ENET_PACKET_FLAG_UNSEQUENCED, moreData) < 0) {
+        Limelog("Input: running-totals packet failed to send\n");
+        return false;
+    }
+    return true;
+}
+
+// Re-sends the latest packet at about +4, +16 and +50 ms after the last
+// button/wheel event, so a release is not lost when the mouse then stops
+static void totalsResendThreadProc(void* context) {
+    static const uint32_t gapsMs[] = { 4, 12, 34 };
+    (void)context;
+    while (!PltIsThreadInterrupted(&totalsResendThread)) {
+        PltWaitForEvent(&totalsResendEvent);
+        PltClearEvent(&totalsResendEvent);
+        if (PltIsThreadInterrupted(&totalsResendThread)) {
+            break;
+        }
+        PltLockMutex(&totalsMutex);
+        uint32_t generation = totalsEventGeneration;
+        PltUnlockMutex(&totalsMutex);
+        for (unsigned i = 0; i < sizeof(gapsMs) / sizeof(gapsMs[0]); i++) {
+            PltSleepMs(gapsMs[i]);
+            if (PltIsThreadInterrupted(&totalsResendThread)) {
+                return;
+            }
+            PltLockMutex(&totalsMutex);
+            bool newer = totalsEventGeneration != generation;
+            PltUnlockMutex(&totalsMutex);
+            if (newer) {
+                break;  // a newer event restarted the schedule (the event is set again)
+            }
+            if (!atomic_load_explicit(&runningTotalsEnabled, memory_order_relaxed) || !sendTotalsPacket(false)) {
+                break;
+            }
+        }
+    }
+}
+
+// Adds a button/wheel event and sends the packet at once (any thread)
+static int sendTotalsEvent(uint8_t type, uint8_t button, int16_t amount) {
+    PltLockMutex(&totalsMutex);
+    if (totalsEventCount == INK_MOUSE_TOTALS_MAX_EVENTS) {
+        memmove(&totalsEvents[0], &totalsEvents[1], sizeof(totalsEvents[0]) * (INK_MOUSE_TOTALS_MAX_EVENTS - 1));
+        totalsEventCount--;
+    }
+    INK_MOUSE_EVENT* event = &totalsEvents[totalsEventCount++];
+    memset(event, 0, sizeof(*event));
+    event->seq = totalsEventSeq++;
+    event->type = type;
+    event->button = button;
+    event->amount = amount;
+    totalsEventGeneration++;
+    PltUnlockMutex(&totalsMutex);
+
+    bool ok = sendTotalsPacket(false);
+    PltSetEvent(&totalsResendEvent);
+    return ok ? 0 : -1;
+}
+
+void LiSetInputRunningTotals(bool enabled) {
+    if (atomic_load_explicit(&runningTotalsEnabled, memory_order_relaxed) != enabled) {
+        Limelog("Mouse as running totals: %s\n", enabled ? "on" : "off");
+    }
+    atomic_store_explicit(&runningTotalsEnabled, enabled, memory_order_release);
+}
+
 // Don't batch up/down/cancel events
 #define TOUCH_EVENT_IS_BATCHABLE(x) ((x) == LI_TOUCH_EVENT_HOVER || (x) == LI_TOUCH_EVENT_MOVE)
 
@@ -178,6 +286,15 @@ int initializeInputStream(void) {
     currentQueuedAbsoluteMousePacket = NULL;
     memset(currentGamepadSensorState, 0, sizeof(currentGamepadSensorState));
     PltCreateMutex(&batchedInputMutex);
+    PltCreateMutex(&totalsMutex);
+    PltCreateEvent(&totalsResendEvent);
+    // Totals start at 0 for every stream on both sides
+    atomic_store_explicit(&runningTotalsEnabled, false, memory_order_relaxed);
+    totalsX = totalsY = 0;
+    totalsPacketSeq = totalsEventSeq = 0;
+    totalsEventCount = 0;
+    totalsEventGeneration = 0;
+    totalsResendThreadStarted = false;
 
     return 0;
 }
@@ -212,6 +329,8 @@ void destroyInputStream(void) {
     currentQueuedRelativeMousePacket = NULL;
     currentQueuedAbsoluteMousePacket = NULL;
     PltDeleteMutex(&batchedInputMutex);
+    PltDeleteMutex(&totalsMutex);
+    PltCloseEvent(&totalsResendEvent);
 }
 
 static void freePacketHolder(PPACKET_HOLDER holder) {
@@ -383,6 +502,23 @@ static void inputSendThreadProc(void* context) {
             int deltaY = holder->relMouseDeltaY;
 
             PltUnlockMutex(&batchedInputMutex);
+
+            if (atomic_load_explicit(&runningTotalsEnabled, memory_order_acquire)) {
+                PltLockMutex(&totalsMutex);
+                totalsX += (uint32_t)deltaX;
+                totalsY += (uint32_t)deltaY;
+                PltUnlockMutex(&totalsMutex);
+                bool ok = sendTotalsPacket(LbqGetItemCount(&packetQueue) > 0);
+                lastMousePacketTime = now;
+                LiMouseSendPacketCount++;
+                noteMouseSend(now, false);
+                freePacketHolder(holder);
+                if (!ok) {
+                    ListenerCallbacks.connectionTerminated(-1);
+                    return;
+                }
+                continue;
+            }
 
             // Send as many packets as it takes to get the entire delta through
             while (deltaX != 0 || deltaY != 0) {
@@ -684,6 +820,10 @@ int startInputStream(void) {
         return err;
     }
 
+    if (PltCreateThread("InputTotalsResend", totalsResendThreadProc, NULL, &totalsResendThread) == 0) {
+        totalsResendThreadStarted = true;
+    }
+
     // Allow input packets to be queued now
     atomic_store_explicit(&initialized, true, memory_order_release);
 
@@ -703,6 +843,14 @@ int stopInputStream(void) {
     // input packets before shutting down.
     LbqSignalQueueDrain(&packetQueue);
     PltJoinThread(&inputSendThread);
+
+    if (totalsResendThreadStarted) {
+        PltInterruptThread(&totalsResendThread);
+        PltSetEvent(&totalsResendEvent);
+        PltJoinThread(&totalsResendThread);
+        totalsResendThreadStarted = false;
+    }
+    atomic_store_explicit(&runningTotalsEnabled, false, memory_order_relaxed);
 
     return 0;
 }
@@ -898,6 +1046,11 @@ int LiSendMouseButtonEvent(char action, int button) {
     else {
         LC_ASSERT(false);
         return -3;
+    }
+
+    if (atomic_load_explicit(&runningTotalsEnabled, memory_order_acquire)) {
+        return sendTotalsEvent(action == BUTTON_ACTION_PRESS ? INK_MOUSE_EVENT_BUTTON_DOWN : INK_MOUSE_EVENT_BUTTON_UP,
+                               (uint8_t)button, 0);
     }
 
     holder = allocatePacketHolder(0);
@@ -1252,6 +1405,10 @@ int LiSendHighResScrollEvent(short scrollAmount) {
         return 0;
     }
 
+    if (atomic_load_explicit(&runningTotalsEnabled, memory_order_acquire)) {
+        return sendTotalsEvent(INK_MOUSE_EVENT_VSCROLL, 0, scrollAmount);
+    }
+
     // Newer version of GFE that use virtual HID devices have a bug that requires
     // the scroll events to be batched to WHEEL_DELTA. Due to the their HID report
     // descriptor, they don't actually support smooth scrolling. _Any_ scroll gets
@@ -1341,6 +1498,10 @@ int LiSendHighResHScrollEvent(short scrollAmount) {
     // This is a protocol extension only supported with Sunshine
     if (!IS_SUNSHINE()) {
         return LI_ERR_UNSUPPORTED;
+    }
+
+    if (scrollAmount != 0 && atomic_load_explicit(&runningTotalsEnabled, memory_order_acquire)) {
+        return sendTotalsEvent(INK_MOUSE_EVENT_HSCROLL, 0, scrollAmount);
     }
 
     if (scrollAmount == 0) {

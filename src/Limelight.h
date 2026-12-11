@@ -825,6 +825,12 @@ int LiSendPenEvent(uint8_t eventType, uint8_t toolType, uint8_t penButtons,
 #define BUTTON_X2 0x05
 int LiSendMouseButtonEvent(char action, int button);
 
+// !ink: send relative mouse motion, buttons and wheel as running totals
+// (INK_MOUSE_TOTALS_PACKET), unsequenced, so a lost packet never holds a later
+// one. Only enable when the host lists "input_running_totals". Off at every
+// stream start.
+void LiSetInputRunningTotals(bool enabled);
+
 // This function queues a keyboard event to be sent to the remote server.
 // Key codes are Win32 Virtual Key (VK) codes and interpreted as keys on
 // a US English layout.

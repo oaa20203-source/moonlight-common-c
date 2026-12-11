@@ -204,8 +204,9 @@ typedef struct _SS_STEAM_CONTROLLER_ATTRIBUTES_PACKET {
 // Host rules:
 //  - seq: newer if (int16_t)(seq - lastSeq) > 0; older or equal is ignored.
 //  - totalX/totalY wrap; the host moves by (int32_t)(total - lastTotal).
-//  - The first packet after connect, or after more than 2 s without one,
-//    only sets the baseline and moves nothing.
+//  - Totals start at 0 for every stream on both sides, so the first packet
+//    moves by its full total. A step of more than 65535 on either axis is a
+//    client reset: the host re-bases, moves nothing, and logs it.
 //  - events[0..eventCount-1] are the newest button/wheel events, oldest
 //    first, each with its own sequence; the host applies those newer than
 //    the last it applied (same wrap rule), in order.
