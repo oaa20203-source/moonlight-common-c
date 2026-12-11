@@ -1042,7 +1042,16 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
         }
 
         CaptureTimingEnabled = captureTimingSupportedBySdp(response.payload);
-        Limelog("Host capture timing: %s\n", CaptureTimingEnabled ? "negotiated v1" :
+        // !ink: v2 adds the game's composition time; asked for only when the
+        // host offers it (never for PyroWave). INK_CAPTURE_TIMING2=0 keeps v1.
+        CaptureTimingVersion = 0;
+        if (CaptureTimingEnabled) {
+            const char* v2Env = getenv("INK_CAPTURE_TIMING2");
+            CaptureTimingVersion = (strstr(response.payload, "a=x-ink-video.captureTiming2:1") != NULL &&
+                                    !(v2Env != NULL && strcmp(v2Env, "0") == 0)) ? 2 : 1;
+        }
+        Limelog("Host capture timing: %s\n", CaptureTimingVersion == 2 ? "negotiated v2 (with game composition time)" :
+                CaptureTimingEnabled ? "negotiated v1" :
                 captureTimingRequested() ? "unavailable on this host" : "disabled");
 
         // Look for the Sunshine encryption flags in the SDP attributes

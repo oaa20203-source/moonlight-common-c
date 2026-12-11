@@ -45,6 +45,7 @@ static bool strictIdrFrameWait;
 static uint64_t syntheticPtsBaseUs;
 static uint16_t frameHostProcessingLatency;
 static uint64_t captureStartHostUs;
+static uint64_t captureCompositionHostUs;
 static uint64_t firstPacketReceiveTimeUs;
 static uint64_t firstPacketPresentationTime;
 static uint32_t firstPacketRtpTimestamp;
@@ -575,6 +576,7 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
             qdu->decodeUnit.frameNumber = frameNumber;
             qdu->decodeUnit.frameHostProcessingLatency = frameHostProcessingLatency;
             qdu->decodeUnit.captureStartHostUs = captureStartHostUs;
+            qdu->decodeUnit.captureCompositionHostUs = captureCompositionHostUs;
             qdu->decodeUnit.receiveTimeUs = firstPacketReceiveTimeUs;
             qdu->decodeUnit.presentationTimeUs = firstPacketPresentationTime;
             qdu->decodeUnit.rtpTimestamp = firstPacketRtpTimestamp;
@@ -1230,9 +1232,10 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
         }
 
         captureStartHostUs = 0;
+        captureCompositionHostUs = 0;
         if (CaptureTimingEnabled && frameHeaderSize == 8 &&
                 currentPos.data[currentPos.offset] == 0x01) {
-            frameHeaderSize += 8;
+            frameHeaderSize += CaptureTimingVersion == 2 ? 16 : 8;
             if (currentPos.length < frameHeaderSize) {
                 // The access unit cannot be decoded without the complete header.
                 goto corruptFrame;
@@ -1240,6 +1243,11 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
             BYTE_BUFFER timing;
             BbInitializeWrappedBuffer(&timing, currentPos.data, currentPos.offset + 8, 8, BYTE_ORDER_LITTLE);
             BbGet64(&timing, &captureStartHostUs);
+            if (CaptureTimingVersion == 2) {
+                BYTE_BUFFER composition;
+                BbInitializeWrappedBuffer(&composition, currentPos.data, currentPos.offset + 16, 8, BYTE_ORDER_LITTLE);
+                BbGet64(&composition, &captureCompositionHostUs);
+            }
         }
 
         LC_ASSERT_VT(currentPos.length >= frameHeaderSize);

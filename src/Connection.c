@@ -38,6 +38,8 @@ SS_PING VideoPingPayload;
 uint32_t ControlConnectData;
 uint32_t SunshineFeatureFlags;
 bool CaptureTimingEnabled;
+// !ink: 2 when the host also sends the game's composition time per frame
+int CaptureTimingVersion;
 uint32_t EncryptionFeaturesSupported;
 uint32_t EncryptionFeaturesRequested;
 uint32_t EncryptionFeaturesEnabled;

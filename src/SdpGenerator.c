@@ -144,7 +144,7 @@ static PSDP_OPTION getAttributesList(void) {
     optionHead = NULL;
     err = 0;
     if (CaptureTimingEnabled) {
-        err |= addAttributeString(&optionHead, "x-ml-video.captureTiming", "1");
+        err |= addAttributeString(&optionHead, "x-ml-video.captureTiming", CaptureTimingVersion == 2 ? "2" : "1");
     }
 
     if (IS_SUNSHINE()) {

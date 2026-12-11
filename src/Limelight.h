@@ -240,6 +240,10 @@ typedef struct _DECODE_UNIT {
 
     // Host-monotonic capture start in microseconds, or zero when unavailable.
     uint64_t captureStartHostUs;
+
+    // !ink capture timing v2: when the game's frame was composed (DWM/WGC),
+    // same clock as captureStartHostUs; zero when unknown or on v1.
+    uint64_t captureCompositionHostUs;
 } DECODE_UNIT, *PDECODE_UNIT;
 
 // Specifies that the audio stream should be encoded in stereo (default)
