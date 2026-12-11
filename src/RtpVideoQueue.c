@@ -1102,6 +1102,17 @@ int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_
         queue->bufferDataPackets = bufferDataPackets;
         queue->fecPercentage = fecPercentage;
         queue->bufferParityPackets = bufferParityPackets;
+        // Log each change in the host's parity share (keyframes and recovery
+        // frames can carry more than normal frames), with the packet counts
+        {
+            static int lastLoggedFecPercentage = -1;
+            if ((int)fecPercentage != lastLoggedFecPercentage) {
+                Limelog("Video FEC: frame %u block: %u data + %u parity packets (%u%%, was %d%%)\n",
+                        queue->currentFrameNumber, bufferDataPackets, bufferParityPackets,
+                        fecPercentage, lastLoggedFecPercentage);
+                lastLoggedFecPercentage = (int)fecPercentage;
+            }
+        }
         queue->bufferFirstParitySequenceNumber = U16(queue->bufferLowestSequenceNumber + queue->bufferDataPackets);
         queue->bufferHighestSequenceNumber = U16(queue->bufferFirstParitySequenceNumber + queue->bufferParityPackets - 1);
         queue->multiFecCurrentBlockNumber = fecCurrentBlockNumber;
