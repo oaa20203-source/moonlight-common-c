@@ -2418,6 +2418,23 @@ int startControlStream(void) {
         client = enet_host_create(RemoteAddr.ss_family,
                                   LocalAddr.ss_family != 0 ? &localAddress : NULL,
                                   1, CTRL_CHANNEL_COUNT, 0, 0);
+
+        // !ink: the control socket carries every input event, RFI and ack.
+        // Unmarked, it left the Mac in Wi-Fi's best-effort class (audio and
+        // video sockets are marked); the host saw mouse moves sent 8 ms apart
+        // arrive as pairs with 16-32 ms holes. The voice class (WMM AC_VO) has
+        // the shortest contention wait for small packets. INK_CONTROL_QOS=0
+        // leaves it best effort for A/B tests.
+        if (client != NULL) {
+            const char* qosEnv = getenv("INK_CONTROL_QOS");
+            if (qosEnv == NULL || strcmp(qosEnv, "0") != 0) {
+                setSocketQosType(client->socket, SOCK_QOS_TYPE_AUDIO);
+                Limelog("Control socket QoS: voice\n");
+            }
+            else {
+                Limelog("Control socket QoS: best effort\n");
+            }
+        }
         if (client == NULL) {
             atomic_store_explicit(&stopping, true, memory_order_relaxed);
             return -1;

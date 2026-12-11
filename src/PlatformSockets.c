@@ -357,6 +357,11 @@ static void setSocketQos(SOCKET s, int socketQosType) {
 #endif
 }
 
+// !ink: QoS for a socket created elsewhere (the ENet control socket)
+void setSocketQosType(SOCKET s, int socketQosType) {
+    setSocketQos(s, socketQosType);
+}
+
 SOCKET bindUdpSocket(int addressFamily, struct sockaddr_storage* localAddr, SOCKADDR_LEN addrLen, int bufferSize, int socketQosType) {
     SOCKET s;
     LC_SOCKADDR bindAddr;
