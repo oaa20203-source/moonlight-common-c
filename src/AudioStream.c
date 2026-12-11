@@ -172,6 +172,13 @@ static bool queuePacketToLbq(PQUEUED_AUDIO_PACKET* packet) {
     return err == LBQ_SUCCESS;
 }
 
+// RTP timestamp of the packet being decoded now (read by the renderer
+// during decodeAndPlaySample, on this same thread)
+static uint32_t LastAudioRtpTimestamp;
+uint32_t LiGetCurrentAudioRtpTimestamp(void) {
+    return LastAudioRtpTimestamp;
+}
+
 static void decodeInputData(PQUEUED_AUDIO_PACKET packet) {
     // If the packet size is zero, this is a placeholder for a missing
     // packet. Trigger packet loss concealment logic in libopus by
@@ -187,6 +194,7 @@ static void decodeInputData(PQUEUED_AUDIO_PACKET packet) {
     }
 
     lastSeq = rtp->sequenceNumber;
+    LastAudioRtpTimestamp = rtp->timestamp;
 
     int dataLength = packet->header.size - sizeof(*rtp);
     if (AudioEncryptionEnabled) {

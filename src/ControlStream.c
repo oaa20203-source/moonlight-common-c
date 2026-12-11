@@ -415,6 +415,57 @@ bool LiGetCaptureClockOffset(int64_t* offsetUs, uint64_t* uncertaintyUs) {
     return true;
 }
 
+// !ink audio timing: once a second the host names the capture-clock time it
+// handed one audio packet (by RTP timestamp) to the network, so the client
+// can age every audio packet. Capture to send is about 5 ms more.
+#define AUDIO_CAPTURE_TIME 0x5512
+static uint32_t audioAnchorRtp;
+static uint64_t audioAnchorCaptureUs;
+static bool audioAnchorValid;
+
+static void acceptAudioCaptureTime(char* payload, size_t length) {
+    BYTE_BUFFER buffer;
+    uint32_t rtp;
+    uint64_t captureUs;
+    if (length != 12) {
+        return;
+    }
+    BbInitializeWrappedBuffer(&buffer, payload, 0, (int)length, BYTE_ORDER_LITTLE);
+    BbGet32(&buffer, &rtp);
+    BbGet64(&buffer, &captureUs);
+    PltLockMutex(&captureClockMutex);
+    audioAnchorRtp = rtp;
+    audioAnchorCaptureUs = captureUs;
+    audioAnchorValid = captureUs != 0;
+    PltUnlockMutex(&captureClockMutex);
+}
+
+int64_t LiGetAudioCaptureAgeUs(uint32_t rtpTimestamp) {
+    if (!CaptureTimingEnabled) {
+        return -1;
+    }
+    PltLockMutex(&captureClockMutex);
+    const bool valid = audioAnchorValid;
+    const uint32_t anchorRtp = audioAnchorRtp;
+    const uint64_t anchorUs = audioAnchorCaptureUs;
+    PltUnlockMutex(&captureClockMutex);
+    if (!valid) {
+        return -1;
+    }
+    // This host's audio RTP timestamp counts milliseconds (5 per packet);
+    // signed 32-bit wrap; ignore anchors over 10 s away
+    const int32_t ticks = (int32_t)(rtpTimestamp - anchorRtp);
+    if (ticks > 10000 || ticks < -10000) {
+        return -1;
+    }
+    const uint64_t hostCaptureUs = (uint64_t)((int64_t)anchorUs + (int64_t)ticks * 1000);
+    LI_CAPTURE_CLOCK_ESTIMATE estimate;
+    if (!LiGetCaptureClockEstimate(hostCaptureUs, &estimate)) {
+        return -1;
+    }
+    return (int64_t)LiGetMicroseconds() - ((int64_t)hostCaptureUs + estimate.offsetUs);
+}
+
 static void acceptCaptureClockReply(char* payload, size_t length, uint64_t receivedUs) {
     BYTE_BUFFER buffer;
     uint64_t clientSentUs, hostReceivedUs, hostSentUs;
@@ -449,6 +500,7 @@ int initializeControlStream(void) {
     PltCreateMutex(&captureClockMutex);
     memset(&captureClock, 0, sizeof(captureClock));
     captureClockReset(&captureClock);
+    audioAnchorValid = false;
 
     encryptedControlStream = APP_VERSION_AT_LEAST(7, 1, 431);
 
@@ -1770,6 +1822,12 @@ static void controlReceiveThreadFunc(void* context) {
             enet_packet_destroy(event.packet);
 
             // All below codepaths must free ctlHdr!!!
+
+            if (CaptureTimingEnabled && encryptedControlStream && ctlHdr->type == AUDIO_CAPTURE_TIME) {
+                acceptAudioCaptureTime((char*)(ctlHdr + 1), packetLength - sizeof(*ctlHdr));
+                free(ctlHdr);
+                continue;
+            }
 
             if (CaptureTimingEnabled && encryptedControlStream && ctlHdr->type == CAPTURE_CLOCK_REPLY) {
                 acceptCaptureClockReply((char*)(ctlHdr + 1), packetLength - sizeof(*ctlHdr), captureClockReceivedUs);

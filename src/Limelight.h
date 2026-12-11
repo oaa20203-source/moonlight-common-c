@@ -1112,6 +1112,13 @@ typedef struct _LI_CAPTURE_CLOCK_ESTIMATE {
 // Use hostCaptureUs == 0 to query readiness at the current client time.
 bool LiGetCaptureClockEstimate(uint64_t hostCaptureUs, LI_CAPTURE_CLOCK_ESTIMATE* estimate);
 bool LiGetCaptureClockOffset(int64_t* offsetUs, uint64_t* uncertaintyUs);
+
+// !ink: RTP timestamp of the audio packet being decoded now. Only valid
+// inside decodeAndPlaySample (same thread).
+uint32_t LiGetCurrentAudioRtpTimestamp(void);
+// !ink: microseconds since the PC sent the audio packet with this RTP
+// timestamp, or -1 when the host does not send audio times (capture timing v2)
+int64_t LiGetAudioCaptureAgeUs(uint32_t rtpTimestamp);
 void LiResetCaptureClock(void);
 
 // This function returns a time in milliseconds with an implementation-defined epoch.
