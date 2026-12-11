@@ -47,11 +47,15 @@ static LiVideoReassemblyDeadlineCallback reassemblyDeadlineCallback;
 // INK_SILENCE_LOSS=0 turns it off.
 #define SILENCE_LOSS_MARGIN_US 4000
 
+// Off unless INK_SILENCE_LOSS=1. Vibepollo paces a frame's packets in bursts
+// of 10, and at high resolutions the gaps between bursts pass the deadline
+// (1 frame + 4 ms): live streams showed every "silence" loss with exactly 10,
+// 20 or 30 of 25-35 packets received, each one an RFI and a bitrate cut.
 static bool silenceLossEnabled(void) {
     static int enabled = -1;
     if (enabled < 0) {
         const char* value = getenv("INK_SILENCE_LOSS");
-        enabled = (value == NULL || atoi(value) != 0) ? 1 : 0;
+        enabled = (value != NULL && atoi(value) != 0) ? 1 : 0;
     }
     return enabled != 0;
 }
