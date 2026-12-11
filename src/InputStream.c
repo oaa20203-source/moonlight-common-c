@@ -161,6 +161,143 @@ static int sendTotalsEvent(uint8_t type, uint8_t button, int16_t amount) {
     return ok ? 0 : -1;
 }
 
+// !ink: gamepad state as latest-wins (INK_GAMEPAD_STATE_PACKET), enabled by
+// LiSetInputGamepadLatest() when the host lists "input_gamepad_latest"
+static atomic_bool gamepadLatestEnabled;
+static PLT_MUTEX gamepadMutex;
+typedef struct {
+    INK_GAMEPAD_STATE_PACKET packet;  // latest state, host byte order except header
+    uint16_t changeSeq;
+    bool valid;
+} INK_GAMEPAD_SENDER;
+static INK_GAMEPAD_SENDER gamepadSenders[MAX_GAMEPADS];
+static uint32_t gamepadChangeGeneration;
+static uint32_t gamepadResendMask;
+static PLT_THREAD gamepadResendThread;
+static PLT_EVENT gamepadResendEvent;
+static bool gamepadResendThreadStarted;
+
+// Sends controller n's latest state; caller holds gamepadMutex
+static bool sendGamepadStateLocked(uint8_t n) {
+    INK_GAMEPAD_SENDER* sender = &gamepadSenders[n];
+    INK_GAMEPAD_STATE_PACKET wire = sender->packet;
+    wire.activeGamepadMask = LE16(wire.activeGamepadMask);
+    wire.seq = LE16(sender->packet.seq);
+    sender->packet.seq++;
+    wire.buttonFlags = LE32(wire.buttonFlags);
+    wire.leftStickX = LE16(wire.leftStickX);
+    wire.leftStickY = LE16(wire.leftStickY);
+    wire.rightStickX = LE16(wire.rightStickX);
+    wire.rightStickY = LE16(wire.rightStickY);
+    for (int i = 0; i < wire.changeCount; i++) {
+        wire.changes[i].seq = LE16(wire.changes[i].seq);
+        wire.changes[i].buttonFlags = LE32(wire.changes[i].buttonFlags);
+    }
+    if (sendInputPacketOnControlStream((unsigned char*)&wire, sizeof(wire), CTRL_CHANNEL_GAMEPAD_BASE + n,
+                                       ENET_PACKET_FLAG_UNSEQUENCED, false) < 0) {
+        Limelog("Input: gamepad state packet failed to send\n");
+        return false;
+    }
+    return true;
+}
+
+// Re-sends the latest state of controllers whose buttons changed, at about
+// +4, +16 and +50 ms after the last change
+static void gamepadResendThreadProc(void* context) {
+    static const uint32_t gapsMs[] = { 4, 12, 34 };
+    (void)context;
+    while (!PltIsThreadInterrupted(&gamepadResendThread)) {
+        PltWaitForEvent(&gamepadResendEvent);
+        PltClearEvent(&gamepadResendEvent);
+        if (PltIsThreadInterrupted(&gamepadResendThread)) {
+            break;
+        }
+        PltLockMutex(&gamepadMutex);
+        uint32_t generation = gamepadChangeGeneration;
+        PltUnlockMutex(&gamepadMutex);
+        bool restarted = false;
+        for (unsigned i = 0; i < sizeof(gapsMs) / sizeof(gapsMs[0]) && !restarted; i++) {
+            PltSleepMs(gapsMs[i]);
+            if (PltIsThreadInterrupted(&gamepadResendThread)) {
+                return;
+            }
+            PltLockMutex(&gamepadMutex);
+            if (gamepadChangeGeneration != generation) {
+                restarted = true;  // a newer change restarted the schedule
+            }
+            else if (atomic_load_explicit(&gamepadLatestEnabled, memory_order_relaxed)) {
+                for (uint8_t n = 0; n < MAX_GAMEPADS; n++) {
+                    if ((gamepadResendMask & (1u << n)) && gamepadSenders[n].valid) {
+                        sendGamepadStateLocked(n);
+                    }
+                }
+            }
+            PltUnlockMutex(&gamepadMutex);
+        }
+        if (!restarted) {
+            PltLockMutex(&gamepadMutex);
+            if (gamepadChangeGeneration == generation) {
+                gamepadResendMask = 0;
+            }
+            PltUnlockMutex(&gamepadMutex);
+        }
+    }
+}
+
+static int sendGamepadLatest(uint8_t n, uint16_t activeGamepadMask, uint32_t buttonFlags,
+                             uint8_t leftTrigger, uint8_t rightTrigger,
+                             int16_t leftStickX, int16_t leftStickY, int16_t rightStickX, int16_t rightStickY) {
+    bool changed = false;
+    PltLockMutex(&gamepadMutex);
+    INK_GAMEPAD_SENDER* sender = &gamepadSenders[n];
+    INK_GAMEPAD_STATE_PACKET* p = &sender->packet;
+    if (!sender->valid) {
+        memset(sender, 0, sizeof(*sender));
+        p->header.size = BE32(sizeof(*p) - sizeof(uint32_t));
+        p->header.magic = LE32(INK_GAMEPAD_STATE_MAGIC);
+        p->version = INK_GAMEPAD_STATE_VERSION;
+        p->controllerNumber = n;
+        sender->valid = true;
+        changed = buttonFlags != 0;
+    }
+    else {
+        changed = p->buttonFlags != buttonFlags;
+    }
+    if (changed) {
+        if (p->changeCount == INK_GAMEPAD_MAX_CHANGES) {
+            memmove(&p->changes[0], &p->changes[1], sizeof(p->changes[0]) * (INK_GAMEPAD_MAX_CHANGES - 1));
+            p->changeCount--;
+        }
+        INK_GAMEPAD_CHANGE* change = &p->changes[p->changeCount++];
+        change->seq = sender->changeSeq++;
+        change->reserved = 0;
+        change->buttonFlags = buttonFlags;
+        gamepadChangeGeneration++;
+        gamepadResendMask |= 1u << n;
+    }
+    p->activeGamepadMask = activeGamepadMask;
+    p->buttonFlags = buttonFlags;
+    p->leftTrigger = leftTrigger;
+    p->rightTrigger = rightTrigger;
+    p->leftStickX = leftStickX;
+    p->leftStickY = leftStickY;
+    p->rightStickX = rightStickX;
+    p->rightStickY = rightStickY;
+    bool ok = sendGamepadStateLocked(n);
+    PltUnlockMutex(&gamepadMutex);
+    if (changed) {
+        PltSetEvent(&gamepadResendEvent);
+    }
+    return ok ? 0 : -1;
+}
+
+void LiSetInputGamepadLatest(bool enabled) {
+    if (atomic_load_explicit(&gamepadLatestEnabled, memory_order_relaxed) != enabled) {
+        Limelog("Gamepad as latest state: %s\n", enabled ? "on" : "off");
+    }
+    atomic_store_explicit(&gamepadLatestEnabled, enabled, memory_order_release);
+}
+
 void LiSetInputRunningTotals(bool enabled) {
     if (atomic_load_explicit(&runningTotalsEnabled, memory_order_relaxed) != enabled) {
         Limelog("Mouse as running totals: %s\n", enabled ? "on" : "off");
@@ -288,6 +425,13 @@ int initializeInputStream(void) {
     PltCreateMutex(&batchedInputMutex);
     PltCreateMutex(&totalsMutex);
     PltCreateEvent(&totalsResendEvent);
+    PltCreateMutex(&gamepadMutex);
+    PltCreateEvent(&gamepadResendEvent);
+    atomic_store_explicit(&gamepadLatestEnabled, false, memory_order_relaxed);
+    memset(gamepadSenders, 0, sizeof(gamepadSenders));
+    gamepadChangeGeneration = 0;
+    gamepadResendMask = 0;
+    gamepadResendThreadStarted = false;
     // Totals start at 0 for every stream on both sides
     atomic_store_explicit(&runningTotalsEnabled, false, memory_order_relaxed);
     totalsX = totalsY = 0;
@@ -331,6 +475,8 @@ void destroyInputStream(void) {
     PltDeleteMutex(&batchedInputMutex);
     PltDeleteMutex(&totalsMutex);
     PltCloseEvent(&totalsResendEvent);
+    PltDeleteMutex(&gamepadMutex);
+    PltCloseEvent(&gamepadResendEvent);
 }
 
 static void freePacketHolder(PPACKET_HOLDER holder) {
@@ -823,6 +969,9 @@ int startInputStream(void) {
     if (PltCreateThread("InputTotalsResend", totalsResendThreadProc, NULL, &totalsResendThread) == 0) {
         totalsResendThreadStarted = true;
     }
+    if (PltCreateThread("InputGamepadResend", gamepadResendThreadProc, NULL, &gamepadResendThread) == 0) {
+        gamepadResendThreadStarted = true;
+    }
 
     // Allow input packets to be queued now
     atomic_store_explicit(&initialized, true, memory_order_release);
@@ -851,6 +1000,14 @@ int stopInputStream(void) {
         totalsResendThreadStarted = false;
     }
     atomic_store_explicit(&runningTotalsEnabled, false, memory_order_relaxed);
+
+    if (gamepadResendThreadStarted) {
+        PltInterruptThread(&gamepadResendThread);
+        PltSetEvent(&gamepadResendEvent);
+        PltJoinThread(&gamepadResendThread);
+        gamepadResendThreadStarted = false;
+    }
+    atomic_store_explicit(&gamepadLatestEnabled, false, memory_order_relaxed);
 
     return 0;
 }
@@ -1263,6 +1420,11 @@ static int sendControllerEventInternal(uint8_t controllerNumber, uint16_t active
     else {
         // Sunshine supports up to 16 (max number of bits in activeGamepadMask)
         controllerNumber %= MAX_GAMEPADS;
+
+        if (atomic_load_explicit(&gamepadLatestEnabled, memory_order_acquire)) {
+            return sendGamepadLatest(controllerNumber, activeGamepadMask, (uint32_t)buttonFlags,
+                                     leftTrigger, rightTrigger, leftStickX, leftStickY, rightStickX, rightStickY);
+        }
     }
 
     // The batched input mutex protects against the enqueued packet being processed

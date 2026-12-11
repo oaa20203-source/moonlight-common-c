@@ -835,6 +835,11 @@ int LiSendMouseButtonEvent(char action, int button);
 // stream start.
 void LiSetInputRunningTotals(bool enabled);
 
+// !ink: send gamepad state as latest-wins (INK_GAMEPAD_STATE_PACKET),
+// unsequenced. Only enable when the host lists "input_gamepad_latest". Off
+// at every stream start.
+void LiSetInputGamepadLatest(bool enabled);
+
 // This function queues a keyboard event to be sent to the remote server.
 // Key codes are Win32 Virtual Key (VK) codes and interpreted as keys on
 // a US English layout.

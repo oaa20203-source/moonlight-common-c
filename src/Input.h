@@ -237,7 +237,7 @@ typedef struct _INK_MOUSE_TOTALS_PACKET {
     INK_MOUSE_EVENT events[INK_MOUSE_TOTALS_MAX_EVENTS];
 } INK_MOUSE_TOTALS_PACKET;
 
-// !ink DRAFT (not agreed yet): gamepad state as latest-wins. Full state in
+// !ink (agreed with the host): gamepad state as latest-wins. Full state in
 // every packet plus a 16-bit sequence, sent ENET_PACKET_FLAG_UNSEQUENCED on
 // the controller's own channel (CTRL_CHANNEL_GAMEPAD_BASE + number), so a
 // lost packet never holds a later one. Sticks and triggers: the host applies
@@ -248,6 +248,8 @@ typedef struct _INK_MOUSE_TOTALS_PACKET {
 // still reaches the game when the press packet is lost. Client re-sends the
 // latest packet at +4, +16 and +50 ms after a button change. Feature string:
 // "input_gamepad_latest". Arrival, motion, touch, battery stay on old packets.
+// A state packet for a controller the host has not seen arrive creates a pad
+// with the default type, like MULTI_CONTROLLER does.
 #define INK_GAMEPAD_STATE_MAGIC 0x494E0002
 #define INK_GAMEPAD_STATE_VERSION 1
 #define INK_GAMEPAD_MAX_CHANGES 4
