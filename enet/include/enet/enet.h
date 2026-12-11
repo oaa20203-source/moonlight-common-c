@@ -325,7 +325,7 @@ typedef struct _ENetPeer
    enet_uint32   eventData;
    size_t        totalWaitingData;
    enet_uint8    fastRetransmitChannel; /**< channel whose reliable commands retransmit after ~1.5 x the lowest RTT (0xFF = none) */
-   unsigned long long inputRetransmitChannels; /**< !ink: bit per channel (< 64) whose reliable commands (player input) retransmit after about one smoothed RTT */
+   unsigned long long inputRetransmitChannels; /**< !ink: bit per channel (< 64) whose reliable commands (player input) retransmit after about RTT + variance */
    enet_uint32   inputRetransmits;        /**< !ink: retransmits on those channels since connect */
 } ENetPeer;
 

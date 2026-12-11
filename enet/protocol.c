@@ -1383,11 +1383,13 @@ enet_protocol_fast_retransmit_timeout (ENetPeer * peer, ENetOutgoingCommand * ou
     {
        /* Player input: one lost datagram holds every later input on the
           channel until the retransmit lands. Stock waits RTT + 4 x variance
-          (about 75 ms on a 40 ms Wi-Fi link); retry after about one smoothed
-          RTT instead (about 40 ms). Not the urgent channel's 1.5 x lowest RTT:
-          input is frequent, and a timer under the typical RTT would resend
-          most of it. A late ack only costs a duplicate the host discards. */
-       cap = ENET_MAX (20, ENET_MAX ((peer -> lowestRoundTripTime * 3) / 2, peer -> roundTripTime));
+          (about 75 ms on a 40 ms Wi-Fi link); retry after the smoothed RTT
+          plus its variance instead (about 33 ms at 27 +- 6 ms). Not shorter:
+          input is frequent, and a timer at the typical RTT resent ~40 inputs
+          a second whose acks were merely late. A late ack only costs a
+          duplicate the host discards. */
+       cap = ENET_MAX (20, ENET_MAX ((peer -> lowestRoundTripTime * 3) / 2,
+                                     peer -> roundTripTime + peer -> roundTripTimeVariance));
        return ENET_MIN (roundTripTimeout, cap);
     }
 
