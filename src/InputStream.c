@@ -169,6 +169,12 @@ typedef struct {
     bool valid;
 } INK_GAMEPAD_SENDER;
 static INK_GAMEPAD_SENDER gamepadSenders[MAX_GAMEPADS];
+// When each controller's arrival was queued (0 = never). Latest-wins state is
+// unsequenced and can overtake the reliable arrival, which makes the host
+// create a default Xbox pad; so a controller uses the ordered reliable path
+// on its own channel until its arrival has been out for 250 ms.
+static _Atomic uint64_t gamepadArrivalUs[MAX_GAMEPADS];
+#define GAMEPAD_LATEST_AFTER_ARRIVAL_US 250000
 static uint32_t gamepadChangeGeneration;
 static uint32_t gamepadResendMask;
 static PLT_THREAD gamepadResendThread;
@@ -427,6 +433,9 @@ int initializeInputStream(void) {
     PltCreateEvent(&gamepadResendEvent);
     atomic_store_explicit(&gamepadLatestEnabled, false, memory_order_relaxed);
     memset(gamepadSenders, 0, sizeof(gamepadSenders));
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        atomic_store_explicit(&gamepadArrivalUs[i], 0, memory_order_relaxed);
+    }
     gamepadChangeGeneration = 0;
     gamepadResendMask = 0;
     gamepadResendThreadStarted = false;
@@ -1419,7 +1428,9 @@ static int sendControllerEventInternal(uint8_t controllerNumber, uint16_t active
         // Sunshine supports up to 16 (max number of bits in activeGamepadMask)
         controllerNumber %= MAX_GAMEPADS;
 
-        if (atomic_load_explicit(&gamepadLatestEnabled, memory_order_acquire)) {
+        const uint64_t arrivalUs = atomic_load_explicit(&gamepadArrivalUs[controllerNumber], memory_order_acquire);
+        if (atomic_load_explicit(&gamepadLatestEnabled, memory_order_acquire) &&
+                arrivalUs != 0 && PltGetMicroseconds() - arrivalUs >= GAMEPAD_LATEST_AFTER_ARRIVAL_US) {
             return sendGamepadLatest(controllerNumber, activeGamepadMask, (uint32_t)buttonFlags,
                                      leftTrigger, rightTrigger, leftStickX, leftStickY, rightStickX, rightStickY);
         }
@@ -1842,6 +1853,8 @@ static int sendControllerArrivalEvent(uint8_t controllerNumber, uint16_t activeG
             freePacketHolder(holder);
             return err;
         }
+        atomic_store_explicit(&gamepadArrivalUs[controllerNumber % MAX_GAMEPADS], PltGetMicroseconds(),
+                              memory_order_release);
     }
 
     // Send a MC event just in case the host software doesn't support arrival events.
