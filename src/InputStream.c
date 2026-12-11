@@ -4,8 +4,6 @@
 #include "ControllerSpeakerPcm.h"
 #include "ControllerDualSense.h"
 
-static SOCKET inputSock = INVALID_SOCKET;
-static unsigned char currentAesIv[16];
 static atomic_bool initialized;
 static bool needsBatchedScroll;
 static int batchedScrollDelta;
@@ -1470,7 +1468,7 @@ static int sendControllerEventInternal(uint8_t controllerNumber, uint16_t active
 
         // A button or trigger edge (press, release, full pull) is sent twice;
         // stick and trigger travel is not (frequent, and the next packet heals it)
-        if (controllerNumber >= 0 && controllerNumber < 16) {
+        if (controllerNumber < 16) {
             const uint8_t edges = (leftTrigger == 0) | ((rightTrigger == 0) << 1) |
                                   ((leftTrigger >= 0xF0) << 2) | ((rightTrigger >= 0xF0) << 3);
             if ((uint32_t)buttonFlags != lastDuplicatedButtons[controllerNumber] ||
