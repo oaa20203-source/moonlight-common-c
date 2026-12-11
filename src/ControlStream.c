@@ -1949,6 +1949,7 @@ static void lossStatsThreadFunc(void* context) {
     BYTE_BUFFER byteBuffer;
     unsigned int pingCount = 0;
     int lastMousePackets = 0;
+    enet_uint32 lastInputRetransmits = 0;
     uint64_t lastUplinkLogMs = 0;
 
     if (usePeriodicPing) {
@@ -2011,13 +2012,15 @@ static void lossStatsThreadFunc(void* context) {
                 uint64_t now = PltGetMillis();
                 int elapsedMs = lastUplinkLogMs ? (int)(now - lastUplinkLogMs) : 5000;
                 PltLockMutex(&enetMutex);
-                Limelog("Uplink: control RTT %u ms (var %u ms), ENet sent %u lost %u, mouse packets %d in %d ms (%d/s)\n",
-                        peer->roundTripTime, peer->roundTripTimeVariance,
+                Limelog("Uplink: control RTT %u ms (var %u ms, lowest %u ms), ENet sent %u lost %u, input retransmits %u (+%u), mouse packets %d in %d ms (%d/s)\n",
+                        peer->roundTripTime, peer->roundTripTimeVariance, peer->lowestRoundTripTime,
                         peer->packetsSent, peer->packetsLost,
+                        peer->inputRetransmits, peer->inputRetransmits - lastInputRetransmits,
                         mousePackets - lastMousePackets, elapsedMs,
                         elapsedMs > 0 ? (int)((mousePackets - lastMousePackets) * 1000LL / elapsedMs) : 0);
                 PltUnlockMutex(&enetMutex);
                 lastMousePackets = mousePackets;
+                lastInputRetransmits = peer->inputRetransmits;
                 lastUplinkLogMs = now;
             }
 
@@ -2471,6 +2474,19 @@ int startControlStream(void) {
         // RFI, IDR and LTR ACK requests: retransmit fast instead of waiting
         // out ENet's backoff, which delayed loss reports by 0.2 to 1.3 s
         peer->fastRetransmitChannel = CTRL_CHANNEL_URGENT;
+        // Player input (keyboard, mouse, gamepads) retransmits after about one
+        // RTT instead of RTT + 4 x variance: a lost input holds every later one
+        // on its channel. INK_INPUT_FAST_RETRANSMIT=0 turns it off for A/B tests.
+        {
+            const char* env = getenv("INK_INPUT_FAST_RETRANSMIT");
+            if (env == NULL || strcmp(env, "0") != 0) {
+                peer->inputRetransmitChannels = (1ULL << CTRL_CHANNEL_KEYBOARD) | (1ULL << CTRL_CHANNEL_MOUSE);
+                for (int i = 0; i < 16; i++) {
+                    peer->inputRetransmitChannels |= 1ULL << (CTRL_CHANNEL_GAMEPAD_BASE + i);
+                }
+            }
+            Limelog("Input fast retransmit: %s\n", peer->inputRetransmitChannels ? "on" : "off");
+        }
 
         // Ensure the connect verify ACK is sent immediately
         enet_host_flush(client);

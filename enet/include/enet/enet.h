@@ -325,7 +325,14 @@ typedef struct _ENetPeer
    enet_uint32   eventData;
    size_t        totalWaitingData;
    enet_uint8    fastRetransmitChannel; /**< channel whose reliable commands retransmit after ~1.5 x the lowest RTT (0xFF = none) */
+   unsigned long long inputRetransmitChannels; /**< !ink: bit per channel (< 64) whose reliable commands (player input) retransmit after about one smoothed RTT */
+   enet_uint32   inputRetransmits;        /**< !ink: retransmits on those channels since connect */
 } ENetPeer;
+
+/* !ink: any channel with a shortened retransmit timer */
+#define ENET_PEER_HAS_FAST_CHANNELS(peer) ((peer) -> fastRetransmitChannel != 0xFF || (peer) -> inputRetransmitChannels != 0)
+#define ENET_PEER_IS_INPUT_CHANNEL(peer, ch) ((ch) < 64 && (((peer) -> inputRetransmitChannels >> (ch)) & 1))
+#define ENET_PEER_IS_FAST_CHANNEL(peer, ch) (((peer) -> fastRetransmitChannel != 0xFF && (ch) == (peer) -> fastRetransmitChannel) || ENET_PEER_IS_INPUT_CHANNEL (peer, ch))
 
 /** An ENet packet compressor for compressing UDP packets before socket sends or receives.
  */

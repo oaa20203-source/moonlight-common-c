@@ -415,6 +415,8 @@ enet_peer_reset (ENetPeer * peer)
     peer -> timeoutMinimum = ENET_PEER_TIMEOUT_MINIMUM;
     peer -> timeoutMaximum = ENET_PEER_TIMEOUT_MAXIMUM;
     peer -> fastRetransmitChannel = 0xFF;
+    peer -> inputRetransmitChannels = 0;
+    peer -> inputRetransmits = 0;
     peer -> lastRoundTripTime = ENET_PEER_DEFAULT_ROUND_TRIP_TIME;
     peer -> lowestRoundTripTime = ENET_PEER_DEFAULT_ROUND_TRIP_TIME;
     peer -> lastRoundTripTimeVariance = 0;

@@ -238,7 +238,7 @@ enet_protocol_update_next_timeout (ENetPeer * peer)
          peer -> nextTimeout = deadline;
        first = 0;
 
-       if (peer -> fastRetransmitChannel == 0xFF)
+       if (! ENET_PEER_HAS_FAST_CHANNELS (peer))
          break; /* stock behaviour: the oldest command decides */
     }
 }
@@ -1377,9 +1377,22 @@ static enet_uint32
 enet_protocol_fast_retransmit_timeout (ENetPeer * peer, ENetOutgoingCommand * outgoingCommand, enet_uint32 roundTripTimeout)
 {
     enet_uint32 cap;
+    const enet_uint8 channelID = outgoingCommand -> command.header.channelID;
+
+    if (ENET_PEER_IS_INPUT_CHANNEL (peer, channelID))
+    {
+       /* Player input: one lost datagram holds every later input on the
+          channel until the retransmit lands. Stock waits RTT + 4 x variance
+          (about 75 ms on a 40 ms Wi-Fi link); retry after about one smoothed
+          RTT instead (about 40 ms). Not the urgent channel's 1.5 x lowest RTT:
+          input is frequent, and a timer under the typical RTT would resend
+          most of it. A late ack only costs a duplicate the host discards. */
+       cap = ENET_MAX (20, ENET_MAX ((peer -> lowestRoundTripTime * 3) / 2, peer -> roundTripTime));
+       return ENET_MIN (roundTripTimeout, cap);
+    }
 
     if (peer -> fastRetransmitChannel == 0xFF ||
-        outgoingCommand -> command.header.channelID != peer -> fastRetransmitChannel)
+        channelID != peer -> fastRetransmitChannel)
       return roundTripTimeout;
 
     cap = ENET_MAX (20, (peer -> lowestRoundTripTime * 3) / 2);
@@ -1424,8 +1437,10 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
 
        roundTripTimeout = peer -> roundTripTime + ENET_MIN (peer -> roundTripTime, 4 * ENET_MAX (1, peer -> roundTripTimeVariance));
        roundTripTimeout = ENET_MIN (roundTripTimeout, peer->timeoutMaximum / 5);
-       if (peer -> fastRetransmitChannel != 0xFF &&
-           outgoingCommand -> command.header.channelID == peer -> fastRetransmitChannel)
+       if (ENET_PEER_IS_INPUT_CHANNEL (peer, outgoingCommand -> command.header.channelID))
+         ++ peer -> inputRetransmits;
+
+       if (ENET_PEER_IS_FAST_CHANNEL (peer, outgoingCommand -> command.header.channelID))
        {
           /* Retry every ~1.5 RTT, doubling once at most: these commands are tiny */
           roundTripTimeout = enet_protocol_fast_retransmit_timeout (peer, outgoingCommand, roundTripTimeout);
@@ -1455,7 +1470,7 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
        }
     }
 
-    if (peer -> fastRetransmitChannel != 0xFF && ! enet_list_empty (& peer -> sentReliableCommands))
+    if (ENET_PEER_HAS_FAST_CHANNELS (peer) && ! enet_list_empty (& peer -> sentReliableCommands))
       enet_protocol_update_next_timeout (peer);
     
     return 0;
@@ -1571,8 +1586,7 @@ enet_protocol_check_outgoing_commands (ENetHost * host, ENetPeer * peer, ENetLis
 
           outgoingCommand -> sentTime = host -> serviceTime;
 
-          if (peer -> fastRetransmitChannel != 0xFF &&
-              outgoingCommand -> command.header.channelID == peer -> fastRetransmitChannel &&
+          if (ENET_PEER_IS_FAST_CHANNEL (peer, outgoingCommand -> command.header.channelID) &&
               ENET_TIME_LESS (host -> serviceTime + outgoingCommand -> roundTripTimeout, peer -> nextTimeout))
             peer -> nextTimeout = host -> serviceTime + outgoingCommand -> roundTripTimeout;
 
