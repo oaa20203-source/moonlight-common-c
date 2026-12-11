@@ -2001,6 +2001,21 @@ static void sendCaptureClockProbe(void) {
                     ENET_PACKET_FLAG_UNSEQUENCED, false);
 }
 
+// !ink latency probe (test mode): asks the host to flash a corner block in
+// the next captured frame. Reliable, on the generic channel.
+#define LATENCY_PROBE 0x5513
+int LiSendLatencyProbe(uint16_t probeId) {
+    if (!CaptureTimingEnabled || !encryptedControlStream) {
+        return -1;
+    }
+    char payload[2];
+    BYTE_BUFFER buffer;
+    BbInitializeWrappedBuffer(&buffer, payload, 0, sizeof(payload), BYTE_ORDER_LITTLE);
+    BbPut16(&buffer, probeId);
+    return sendMessageEnet(LATENCY_PROBE, sizeof(payload), payload, CTRL_CHANNEL_GENERIC,
+                           ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
+}
+
 static void lossStatsThreadFunc(void* context) {
     PltSetThreadPriority(PLT_THREAD_PRIO_LOW);
 

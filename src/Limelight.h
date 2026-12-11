@@ -1116,6 +1116,9 @@ bool LiGetCaptureClockOffset(int64_t* offsetUs, uint64_t* uncertaintyUs);
 // !ink: RTP timestamp of the audio packet being decoded now. Only valid
 // inside decodeAndPlaySample (same thread).
 uint32_t LiGetCurrentAudioRtpTimestamp(void);
+// !ink test mode: ask the host to flash the top-left 16x16 block of the next
+// captured frame white, then black (host setting ink_latency_probe). 0 = sent.
+int LiSendLatencyProbe(uint16_t probeId);
 // !ink: microseconds since the PC sent the audio packet with this RTP
 // timestamp, or -1 when the host does not send audio times (capture timing v2)
 int64_t LiGetAudioCaptureAgeUs(uint32_t rtpTimestamp);
