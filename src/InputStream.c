@@ -1429,6 +1429,14 @@ static int sendControllerEventInternal(uint8_t controllerNumber, uint16_t active
         // Sunshine supports up to 16 (max number of bits in activeGamepadMask)
         controllerNumber %= MAX_GAMEPADS;
 
+        // The host removes every controller missing from the mask, so the timed
+        // re-sends of the other controllers must carry the current one too
+        PltLockMutex(&gamepadMutex);
+        for (int i = 0; i < MAX_GAMEPADS; i++) {
+            gamepadSenders[i].packet.activeGamepadMask = activeGamepadMask;
+        }
+        PltUnlockMutex(&gamepadMutex);
+
         const uint64_t arrivalUs = atomic_load_explicit(&gamepadArrivalUs[controllerNumber], memory_order_acquire);
         if (atomic_load_explicit(&gamepadLatestEnabled, memory_order_acquire) &&
                 arrivalUs != 0 && PltGetMicroseconds() - arrivalUs >= GAMEPAD_LATEST_AFTER_ARRIVAL_US) {
