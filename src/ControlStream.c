@@ -2016,6 +2016,21 @@ int LiSendLatencyProbe(uint16_t probeId) {
                            ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
 }
 
+// !ink capture phase: asks the host to shift its capture pickup by delayUs
+// (a phase within the frame interval). Reliable, on the generic channel.
+#define CAPTURE_PHASE_OFFSET 0x5514
+int LiSendCapturePhaseOffset(uint32_t delayUs) {
+    if (!encryptedControlStream) {
+        return -1;
+    }
+    char payload[4];
+    BYTE_BUFFER buffer;
+    BbInitializeWrappedBuffer(&buffer, payload, 0, sizeof(payload), BYTE_ORDER_LITTLE);
+    BbPut32(&buffer, delayUs);
+    return sendMessageEnet(CAPTURE_PHASE_OFFSET, sizeof(payload), payload, CTRL_CHANNEL_GENERIC,
+                           ENET_PACKET_FLAG_RELIABLE, false) ? 0 : -1;
+}
+
 static void lossStatsThreadFunc(void* context) {
     PltSetThreadPriority(PLT_THREAD_PRIO_LOW);
 
