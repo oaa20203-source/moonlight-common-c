@@ -158,6 +158,9 @@ static PLT_EVENT idrFrameRequiredEvent;
 // held, and dropped if a keyframe arrives after it was made: that keyframe already
 // recovers the decoder.
 #define IDR_REQUEST_MIN_INTERVAL_MS 2000 // at most one IDR request per 2 s (host CR 1)
+// If no keyframe has arrived since the last request, it was probably lost and the picture
+// is frozen: ask again after 500 ms, then 1 s, then the normal interval (agreed with the host)
+#define IDR_REQUEST_FIRST_RETRY_MS 500
 static volatile uint64_t lastIdrRequestedUs;
 static volatile uint64_t lastKeyFrameReceivedUs;
 static unsigned int idrRequestsSent;
@@ -1682,6 +1685,10 @@ static void controlReceiveThreadFunc(void* context) {
             else {
                 waitTimeMs = MIN(waitTimeMs, peer->pingInterval);
             }
+
+            // A packet sent by another thread meanwhile can need a retransmit
+            // sooner than the deadline computed above; nothing wakes us for it.
+            waitTimeMs = MIN(waitTimeMs, 5);
         }
 
         PltUnlockMutex(&enetMutex);
@@ -2005,7 +2012,8 @@ static void sendCaptureClockProbe(void) {
 // the next captured frame. Reliable, on the generic channel.
 #define LATENCY_PROBE 0x5513
 int LiSendLatencyProbe(uint16_t probeId) {
-    if (!CaptureTimingEnabled || !encryptedControlStream) {
+    if (!CaptureTimingEnabled || !encryptedControlStream ||
+            peer == NULL || atomic_load_explicit(&stopping, memory_order_relaxed)) {
         return -1;
     }
     char payload[2];
@@ -2020,7 +2028,8 @@ int LiSendLatencyProbe(uint16_t probeId) {
 // (a phase within the frame interval). Reliable, on the generic channel.
 #define CAPTURE_PHASE_OFFSET 0x5514
 int LiSendCapturePhaseOffset(uint32_t delayUs) {
-    if (!encryptedControlStream) {
+    if (!encryptedControlStream ||
+            peer == NULL || atomic_load_explicit(&stopping, memory_order_relaxed)) {
         return -1;
     }
     char payload[4];
@@ -2315,6 +2324,7 @@ static void referenceFrameControlFunc(void* context) {
 
 static void requestIdrFrameFunc(void* context) {
     uint64_t lastSentUs = 0;
+    unsigned int retryMs = IDR_REQUEST_FIRST_RETRY_MS;
 
     // A needed IDR request is as latency-critical as an RFI
     PltSetThreadPriority(PLT_THREAD_PRIO_INTERACTIVE);
@@ -2330,10 +2340,13 @@ static void requestIdrFrameFunc(void* context) {
 
         if (lastSentUs != 0) {
             uint64_t sinceUs = PltGetMicroseconds() - lastSentUs;
-            if (sinceUs < IDR_REQUEST_MIN_INTERVAL_MS * 1000ULL) {
+            bool answered = lastKeyFrameReceivedUs > lastSentUs;
+            unsigned int intervalMs = answered ? IDR_REQUEST_MIN_INTERVAL_MS : retryMs;
+            retryMs = answered ? IDR_REQUEST_FIRST_RETRY_MS :
+                                 (retryMs * 2 < IDR_REQUEST_MIN_INTERVAL_MS ? retryMs * 2 : IDR_REQUEST_MIN_INTERVAL_MS);
+            if (sinceUs < intervalMs * 1000ULL) {
                 idrRequestsHeld++;
-                PltSleepMsInterruptible(&requestIdrFrameThread,
-                                        (int)(IDR_REQUEST_MIN_INTERVAL_MS - sinceUs / 1000));
+                PltSleepMsInterruptible(&requestIdrFrameThread, (int)(intervalMs - sinceUs / 1000));
                 if (atomic_load_explicit(&stopping, memory_order_relaxed) || PltIsThreadInterrupted(&requestIdrFrameThread)) {
                     return;
                 }
@@ -2511,17 +2524,9 @@ int startControlStream(void) {
         // Unmarked, it left the Mac in Wi-Fi's best-effort class (audio and
         // video sockets are marked); the host saw mouse moves sent 8 ms apart
         // arrive as pairs with 16-32 ms holes. The voice class (WMM AC_VO) has
-        // the shortest contention wait for small packets. INK_CONTROL_QOS=0
-        // leaves it best effort for A/B tests.
+        // the shortest contention wait for small packets.
         if (client != NULL) {
-            const char* qosEnv = getenv("INK_CONTROL_QOS");
-            if (qosEnv == NULL || strcmp(qosEnv, "0") != 0) {
-                setSocketQosType(client->socket, SOCK_QOS_TYPE_AUDIO);
-                Limelog("Control socket QoS: voice\n");
-            }
-            else {
-                Limelog("Control socket QoS: best effort\n");
-            }
+            setSocketQosType(client->socket, SOCK_QOS_TYPE_AUDIO);
         }
         if (client == NULL) {
             atomic_store_explicit(&stopping, true, memory_order_relaxed);
@@ -2576,6 +2581,14 @@ int startControlStream(void) {
                 return LastSocketFail();
             }
         }
+
+        // ENet discards unreliable packets unsent, up to nearly all of them, when the
+        // round trip rises above its recent low. That is mouse movement and
+        // controller state here: lost aim, for seconds after each Wi-Fi spike.
+        // Never throttle. (Only after the connect: the host echoes these values
+        // back and ENet rejects the connection if they changed.)
+        peer->packetThrottleDeceleration = 0;
+        peer->packetThrottle = peer->packetThrottleLimit;
 
         // RFI, IDR and LTR ACK requests: retransmit fast instead of waiting
         // out ENet's backoff, which delayed loss reports by 0.2 to 1.3 s

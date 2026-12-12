@@ -841,6 +841,7 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
     currentSeqNumber = 1;
     hasSessionId = false;
     AudioEncryptionEnabled = false;
+    CaptureTimingEnabled = false; // a connect that failed after DESCRIBE leaves it set
     encryptedRtspEnabled = serverInfo->rtspSessionUrl && strstr(serverInfo->rtspSessionUrl, "rtspenc://");
     encryptionSequenceNumber = 0;
     encryptionCtx = PltCreateCryptoContext(0);

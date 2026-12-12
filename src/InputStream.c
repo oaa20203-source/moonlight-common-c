@@ -206,8 +206,8 @@ static bool sendGamepadStateLocked(uint8_t n) {
     return true;
 }
 
-// Re-sends the latest state of controllers whose buttons changed, at about
-// +4, +16 and +50 ms after the last change
+// Re-sends the latest state of controllers that changed, at about +4, +16 and
+// +50 ms after the last change
 static void gamepadResendThreadProc(void* context) {
     static const uint32_t gapsMs[] = { 4, 12, 34 };
     (void)context;
@@ -252,7 +252,8 @@ static void gamepadResendThreadProc(void* context) {
 static int sendGamepadLatest(uint8_t n, uint16_t activeGamepadMask, uint32_t buttonFlags,
                              uint8_t leftTrigger, uint8_t rightTrigger,
                              int16_t leftStickX, int16_t leftStickY, int16_t rightStickX, int16_t rightStickY) {
-    bool changed = false;
+    bool changed = false; // buttons: also listed in the packet's changes
+    bool moved = true;    // anything: a lost "trigger released" must be repeated too
     PltLockMutex(&gamepadMutex);
     INK_GAMEPAD_SENDER* sender = &gamepadSenders[n];
     INK_GAMEPAD_STATE_PACKET* p = &sender->packet;
@@ -267,6 +268,10 @@ static int sendGamepadLatest(uint8_t n, uint16_t activeGamepadMask, uint32_t but
     }
     else {
         changed = p->buttonFlags != buttonFlags;
+        moved = changed || p->activeGamepadMask != activeGamepadMask ||
+                p->leftTrigger != leftTrigger || p->rightTrigger != rightTrigger ||
+                p->leftStickX != leftStickX || p->leftStickY != leftStickY ||
+                p->rightStickX != rightStickX || p->rightStickY != rightStickY;
     }
     if (changed) {
         if (p->changeCount == INK_GAMEPAD_MAX_CHANGES) {
@@ -277,6 +282,8 @@ static int sendGamepadLatest(uint8_t n, uint16_t activeGamepadMask, uint32_t but
         change->seq = sender->changeSeq++;
         change->reserved = 0;
         change->buttonFlags = buttonFlags;
+    }
+    if (moved) {
         gamepadChangeGeneration++;
         gamepadResendMask |= 1u << n;
     }
@@ -290,7 +297,7 @@ static int sendGamepadLatest(uint8_t n, uint16_t activeGamepadMask, uint32_t but
     p->rightStickY = rightStickY;
     bool ok = sendGamepadStateLocked(n);
     PltUnlockMutex(&gamepadMutex);
-    if (changed) {
+    if (moved) {
         PltSetEvent(&gamepadResendEvent);
     }
     return ok ? 0 : -1;
