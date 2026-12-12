@@ -168,6 +168,10 @@ typedef struct {
     INK_GAMEPAD_STATE_PACKET packet;  // latest state, host byte order except header
     uint16_t changeSeq;
     bool valid;
+    // Re-send schedule, each controller's own: one that keeps moving must not
+    // hold up another's
+    uint8_t resendsLeft;
+    uint64_t resendAtMs;
 } INK_GAMEPAD_SENDER;
 static INK_GAMEPAD_SENDER gamepadSenders[MAX_GAMEPADS];
 // When each controller's arrival was queued (0 = never). Latest-wins state is
@@ -176,8 +180,9 @@ static INK_GAMEPAD_SENDER gamepadSenders[MAX_GAMEPADS];
 // on its own channel until its arrival has been out for 250 ms.
 static _Atomic uint64_t gamepadArrivalUs[MAX_GAMEPADS];
 #define GAMEPAD_LATEST_AFTER_ARRIVAL_US 250000
-static uint32_t gamepadChangeGeneration;
-static uint32_t gamepadResendMask;
+// Re-sends go out about 4, 16 and 50 ms after a controller's last change
+static const uint8_t gamepadResendGapsMs[] = { 4, 12, 34 };
+#define GAMEPAD_RESENDS (sizeof(gamepadResendGapsMs) / sizeof(gamepadResendGapsMs[0]))
 static PLT_THREAD gamepadResendThread;
 static PLT_EVENT gamepadResendEvent;
 static bool gamepadResendThreadStarted;
@@ -206,45 +211,42 @@ static bool sendGamepadStateLocked(uint8_t n) {
     return true;
 }
 
-// Re-sends the latest state of controllers that changed, at about +4, +16 and
-// +50 ms after the last change
 static void gamepadResendThreadProc(void* context) {
-    static const uint32_t gapsMs[] = { 4, 12, 34 };
     (void)context;
     while (!PltIsThreadInterrupted(&gamepadResendThread)) {
         PltWaitForEvent(&gamepadResendEvent);
         PltClearEvent(&gamepadResendEvent);
-        if (PltIsThreadInterrupted(&gamepadResendThread)) {
-            break;
-        }
-        PltLockMutex(&gamepadMutex);
-        uint32_t generation = gamepadChangeGeneration;
-        PltUnlockMutex(&gamepadMutex);
-        bool restarted = false;
-        for (unsigned i = 0; i < sizeof(gapsMs) / sizeof(gapsMs[0]) && !restarted; i++) {
-            PltSleepMs(gapsMs[i]);
+        bool pending = true;
+        while (pending) {
             if (PltIsThreadInterrupted(&gamepadResendThread)) {
                 return;
             }
+            pending = false;
             PltLockMutex(&gamepadMutex);
-            if (gamepadChangeGeneration != generation) {
-                restarted = true;  // a newer change restarted the schedule
-            }
-            else if (atomic_load_explicit(&gamepadLatestEnabled, memory_order_relaxed)) {
-                for (uint8_t n = 0; n < MAX_GAMEPADS; n++) {
-                    if ((gamepadResendMask & (1u << n)) && gamepadSenders[n].valid) {
-                        sendGamepadStateLocked(n);
+            uint64_t nowMs = PltGetMillis();
+            uint64_t sleepMs = gamepadResendGapsMs[0]; // at most: a change meanwhile is due this soon
+            for (uint8_t n = 0; n < MAX_GAMEPADS; n++) {
+                INK_GAMEPAD_SENDER* sender = &gamepadSenders[n];
+                if (!atomic_load_explicit(&gamepadLatestEnabled, memory_order_relaxed)) {
+                    sender->resendsLeft = 0;
+                }
+                if (sender->resendsLeft != 0 && nowMs >= sender->resendAtMs) {
+                    sendGamepadStateLocked(n);
+                    if (--sender->resendsLeft != 0) {
+                        sender->resendAtMs = nowMs + gamepadResendGapsMs[GAMEPAD_RESENDS - sender->resendsLeft];
+                    }
+                }
+                if (sender->resendsLeft != 0) {
+                    pending = true;
+                    if (sender->resendAtMs - nowMs < sleepMs) {
+                        sleepMs = sender->resendAtMs - nowMs;
                     }
                 }
             }
             PltUnlockMutex(&gamepadMutex);
-        }
-        if (!restarted) {
-            PltLockMutex(&gamepadMutex);
-            if (gamepadChangeGeneration == generation) {
-                gamepadResendMask = 0;
+            if (pending) {
+                PltSleepMs((int)sleepMs);
             }
-            PltUnlockMutex(&gamepadMutex);
         }
     }
 }
@@ -284,8 +286,8 @@ static int sendGamepadLatest(uint8_t n, uint16_t activeGamepadMask, uint32_t but
         change->buttonFlags = buttonFlags;
     }
     if (moved) {
-        gamepadChangeGeneration++;
-        gamepadResendMask |= 1u << n;
+        sender->resendsLeft = GAMEPAD_RESENDS;
+        sender->resendAtMs = PltGetMillis() + gamepadResendGapsMs[0];
     }
     p->activeGamepadMask = activeGamepadMask;
     p->buttonFlags = buttonFlags;
@@ -444,8 +446,6 @@ int initializeInputStream(void) {
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         atomic_store_explicit(&gamepadArrivalUs[i], 0, memory_order_relaxed);
     }
-    gamepadChangeGeneration = 0;
-    gamepadResendMask = 0;
     gamepadResendThreadStarted = false;
     // Totals start at 0 for every stream on both sides
     atomic_store_explicit(&runningTotalsEnabled, false, memory_order_relaxed);
